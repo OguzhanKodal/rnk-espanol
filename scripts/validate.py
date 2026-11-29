@@ -60,7 +60,11 @@ def validate_other_book(book):
             else:
                 child = re.fullmatch(re.escape(f"{section['id']}-b{number}") + r"-r([1-9][0-9]*)",
                                      block["id"])
-                check(book_id == 'yawshan-al-kabir' and number > 1 and child
+                edition_row = book_id == 'yawshan-al-kabir' and number > 1
+                calligraphy_row = (book_id == 'yasin-yawshan-caligrafia'
+                                   and section['id'] == 'yawshan' and number > 2
+                                   and block['page'] == number + 8)
+                check((edition_row or calligraphy_row) and child
                       and int(child[1]) > last_row and block['type'] == 'arabic', 'Unstable block id')
                 last_row = int(child[1])
             integer(block['page'])

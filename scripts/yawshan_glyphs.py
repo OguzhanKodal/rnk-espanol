@@ -14,7 +14,8 @@ from fontTools.ttLib import TTFont
 DEFAULT_ARIAL = Path("/System/Library/Fonts/Supplemental/Arial.ttf")
 MIN_MARK_MARGIN = .10  # PDF points, after scoring overlap and centre distance
 MARK_TOLERANCE_EM = .025  # 0.22–0.40 pt at the edition's sizes
-VOWEL_MARKS = frozenset(chr(cp) for cp in (*range(0x064B, 0x0651), 0x0652, 0x06EA))
+LAM_ALEF_HARAKAT = frozenset(map(chr, range(0x064B, 0x0653)))
+VOWEL_MARKS = (LAM_ALEF_HARAKAT - {"\u0651"}) | {"\u06EA"}
 
 # The source ToUnicode gives U+0000 for these CIDs. See the outline and
 # occurrence sheets in docs/content-report.md. The narrow 34xx glyphs are
@@ -53,6 +54,7 @@ class Line:
     ink: pymupdf.Rect
     observed: list[int]
     expected: list[int | None]
+    lam_alef_marks: list[dict]
 
 
 class JoiningForms:
@@ -140,6 +142,21 @@ def text_letters(text):
     return [char for char in text if not ud.category(char).startswith("M")]
 
 
+def plain_lam_alef_owner(cid, mark, x, gap):
+    # A plain long-vowel alef has no haraka. The only orthographic host is lam.
+    if mark and set(mark) <= LAM_ALEF_HARAKAT:
+        return 0
+    # Separate length signs occupy the left (alef) stem on both edition
+    # outlines. Gap is measured from mark bottom to ligature top in CFF units.
+    if cid in {1019, 1020} and (
+        mark == "\u0653" and 115 <= x <= 122 and (95 <= gap <= 175 or 270 <= gap <= 325)
+        or mark == "\u0670" and 95 <= x <= 100 and 0 <= gap <= 50
+    ):
+        return 1
+    # Long kasra U+06EA and independently drawn hamza need separate evidence.
+    return None
+
+
 class EditionGlyphs:
     def __init__(self, doc, arial):
         self.fonts = set()
@@ -225,17 +242,18 @@ class EditionGlyphs:
         if not any(base.text != " " for base in bases):
             return None, "no letter glyphs"
         bases.sort(key=lambda base: -base.x)
+        lam_alef_marks = []
         for mark, rect in marks:
-            reason = self.attach(mark, rect, bases)
+            reason = self.attach(mark, rect, bases, lam_alef_marks)
             if reason:
                 return None, reason
         logical = " ".join("".join("".join(base.letters) for base in bases).split())
         expected = self.forms.expected(logical)
         observed = [base.cid for base in reversed(bases) if base.text != " "]
-        line = Line(ud.normalize("NFC", logical), ink, observed, expected)
+        line = Line(ud.normalize("NFC", logical), ink, observed, expected, lam_alef_marks)
         return line, None if observed == expected else "contextual glyph sequence mismatch"
 
-    def attach(self, mark, ink, bases):
+    def attach(self, mark, ink, bases, lam_alef_marks):
         options = []
         centre = (ink.x0 + ink.x1) / 2
         for i, base in enumerate(bases):
@@ -265,9 +283,16 @@ class EditionGlyphs:
                 return "ambiguous combining mark over a ligature"
             letter = positions[0]
         elif len(base.letters) > 1:
-            # A lam-alef outline crosses both stems. An independently
-            # positioned mark cannot be attributed safely from the full box.
-            return "ambiguous combining mark over a ligature"
+            if base.text != "\u0644\u0627":
+                return "ambiguous combining mark over a ligature"
+            x = (centre - base.x) * 1000 / base.size
+            gap = (base.ink.y0 - ink.y1) * 1000 / base.size
+            letter = plain_lam_alef_owner(base.cid, mark, x, gap)
+            if letter is None:
+                codes = " ".join(f"U+{ord(char):04X}" for char in mark)
+                return f"unresolved plain lam-alef mark: {codes}"
+            lam_alef_marks.append({"cid": base.cid, "mark": mark, "letter": letter,
+                                   "x": x, "gap": gap})
         existing = base.letters[letter][1:]
         marks = existing + mark
         if len(set(marks)) != len(marks) or sum(ch in VOWEL_MARKS for ch in marks) > 1:

@@ -8,8 +8,9 @@ import json
 
 from convert_yawshan import (
     BOOK_ID, CORPUS, DEFAULT_ARIAL, DISPLAY_ARABIC, LEGACY_CHILD_BLOCKS, NUMBER,
-    ONLINE, PDF, REFRAIN, ROOT, SCAN, build, counts, skeleton,
+    ONLINE, PDF, REFRAIN, ROOT, SCAN, build, counts, skeleton, vowel_conflict,
 )
+from yawshan_glyphs import plain_lam_alef_owner
 
 
 def validate(pdf, books, corpus, online, scan, arial):
@@ -68,12 +69,24 @@ def validate(pdf, books, corpus, online, scan, arial):
                     or block["text"] != proof["editionText"].translate(DISPLAY_ARABIC)
                     or any(check.get("vowelConflict") for check in proof.get("crossChecks", []))):
                 raise ValueError(f"Invalid glyph proof at {block['id']}")
+    for row in attempts:
+        for mark in row.get("plainLamAlefMarks", []):
+            if (mark["cid"] not in row["observedGlyphs"]
+                    or plain_lam_alef_owner(mark["cid"], mark["mark"], mark["x"], mark["gap"]) != mark["letter"]):
+                raise ValueError(f"Invalid lam-alef attachment in PDF p. {row['pdfPage']} row {row['row']}")
+        for check in row.get("crossChecks", []):
+            if check["status"] == "disagree" and (
+                    check["vowelConflict"] != vowel_conflict(check["edition"], check["reference"])):
+                raise ValueError("Vocalized cross-check result differs from the reference")
+    refrains = [row for row in attempts if row["refrain"]]
+    if len(refrains) != 90 or any("block" not in row for row in refrains):
+        raise ValueError("The digital edition must have 90 verified refrain rows")
     if accepted:
         raise ValueError("Accepted lines missing from the book")
     totals = counts(provenance)
     print(f"PASS: Yawshan rebuild byte-identical; 100 parts, {invocations} Spanish invocations; "
           f"Arabic: {totals['pdf-glyphs']} PDF glyphs ({len(attempts) - totals['pdf-glyphs']} "
-          f"rejected glyph attempts), {totals['corpus']} corpus, {totals['online']} Wikisource, "
+          f"rejected glyph attempts; {len(refrains)} refrains in text), {totals['corpus']} corpus, {totals['online']} Wikisource, "
           f"{totals['image']} fallback units in "
           f"{sum(p['kind'] == 'image' for p in provenance)} crops")
 

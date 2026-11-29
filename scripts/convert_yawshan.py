@@ -76,10 +76,10 @@ def vowel_conflict(edition, reference):
     return any(a and b and a != b for (_, a), (_, b) in zip(left, right, strict=True))
 
 
-def matched_sources(part, keys, corpus, online):
+def matched_sources(part, keys, corpus, online, include_variants=False):
     for key in sorted(keys):
-        if key in corpus:
-            yield corpus[key]
+        variants = corpus.get(key, {}).values()
+        yield from variants if include_variants else list(variants)[:1]
         if key in online.get(part, {}):
             yield {"kind": "online", "text": online[part][key], "source": ONLINE_URL,
                    "license": ONLINE_LICENSE, "part": part}
@@ -90,7 +90,7 @@ def cross_checks(part, key, line, corpus, online):
     if line:
         keys.add(skeleton(line.text))
     comparisons = []
-    for source in matched_sources(part, keys, corpus, online):
+    for source in matched_sources(part, keys, corpus, online, bool(line and line.lam_alef_marks)):
         check = {k: v for k, v in source.items() if k != "text"}
         if line:
             observed, reference = vocalized(line.text), vocalized(source["text"])
@@ -124,7 +124,7 @@ def sources(corpus, online):
     numbered = re.split(r"(?m)^\((\d+)\)\s*", prayer)
     online_index = {}
     for number, text in [(1, numbered[0]), *zip(map(int, numbered[1::2]), numbered[2::2])]:
-        # The source's refrain differs and is kept as a crop.
+        # Wikisource's different refrain is outside the exact-word matches.
         text = re.split(r"\s+سُبْحانَكَ", text, maxsplit=1)[0]
         online_index[number] = {skeleton(line): line for line in phrases(text)}
     if set(online_index) != set(range(1, 101)):
@@ -140,7 +140,8 @@ def sources(corpus, online):
                     for line in phrases(text):
                         key = skeleton(line)
                         if len(key) >= 4:
-                            corpus_index.setdefault(key, {
+                            variants = corpus_index.setdefault(key, {})
+                            variants.setdefault(vocalized(line), {
                                 "text": line, "source": str(path.relative_to(corpus)),
                                 "line": number, "kind": "corpus",
                             })
@@ -306,10 +307,12 @@ def upgrade_arabic(sections, provenance, upgrades, doc, target, arial, corpus, o
                 if line:
                     clip = line.ink + (-2, -1, 2, 1)
                 record = {"pdfPage": entry["pdfPage"], "bbox": list(clip), "anchor": block["id"],
-                          "row": index + 1}
+                          "row": index + 1, "refrain": part <= 100 and rows[index].refrain and rows[index].key.startswith("سبحانك")}
                 if line:
                     record.update(editionText=line.text, observedGlyphs=line.observed,
                                   expectedGlyphs=line.expected)
+                    if line.lam_alef_marks:
+                        record["plainLamAlefMarks"] = line.lam_alef_marks
                 checks = cross_checks(part, rows[index].key, line, corpus, online)
                 if checks:
                     record["crossChecks"] = checks
