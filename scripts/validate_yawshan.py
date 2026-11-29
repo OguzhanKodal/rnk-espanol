@@ -6,9 +6,9 @@ from tempfile import TemporaryDirectory
 
 import json
 
-from yawshan_glyphs import DEFAULT_ARIAL, MIN_INK_COVERAGE, MIN_IOU
 from convert_yawshan import (
-    BOOK_ID, CORPUS, NUMBER, ONLINE, PDF, REFRAIN, ROOT, SCAN, build, counts, skeleton,
+    BOOK_ID, CORPUS, DEFAULT_ARIAL, DISPLAY_ARABIC, LEGACY_CHILD_BLOCKS, NUMBER,
+    ONLINE, PDF, REFRAIN, ROOT, SCAN, build, counts, skeleton,
 )
 
 
@@ -24,7 +24,11 @@ def validate(pdf, books, corpus, online, scan, arial):
                 p.name for p in (books / BOOK_ID).glob("*.jpg")}:
             raise ValueError("Unexpected Yawshan JPEGs in the bundle")
         attempts = json.loads((rebuilt / BOOK_ID / "glyph-verification.json").read_bytes())
+    if any(("block" in line) == ("reason" in line) for line in attempts):
+        raise ValueError("Each digital row must be accepted or have a rejection reason")
     accepted = {line["block"]: line for line in attempts if "block" in line}
+    if len(accepted) != sum("block" in line for line in attempts):
+        raise ValueError("Duplicate accepted block in glyph verification")
     parts = book["sections"][1:-2]
     if [s["id"] for s in parts] != [f"s{i}" for i in range(1, 101)]:
         raise ValueError("Incorrect part sequence")
@@ -39,7 +43,11 @@ def validate(pdf, books, corpus, online, scan, arial):
         if not numbers or numbers != list(range(1, len(numbers) + 1)):
             raise ValueError(f"Incorrect invocation sequence in part {number}")
         invocations += len(numbers)
+    if invocations != 999:
+        raise ValueError(f"Incorrect total of Spanish invocations: {invocations}")
     inventory = {entry["block"]: entry for entry in provenance}
+    if not LEGACY_CHILD_BLOCKS <= inventory.keys():
+        raise ValueError("An existing Yawshan Arabic child anchor has been lost")
     blocks = [block for section in book["sections"] for block in section["blocks"]
               if block["type"] == "arabic"]
     if len(blocks) != len(inventory) or len(inventory) != len(provenance):
@@ -54,18 +62,18 @@ def validate(pdf, books, corpus, online, scan, arial):
         if entry["kind"] == "pdf-glyphs":
             proof = accepted.pop(block["id"])
             if (proof["pdfPage"] != entry["pdfPage"] or proof["bbox"] != entry["bbox"]
-                    or proof["iou"] != entry["iou"] or proof["iou"] < MIN_IOU
-                    or proof["inkCoverage"] != entry["inkCoverage"]
-                    or proof["inkCoverage"] < MIN_INK_COVERAGE
-                    or proof["componentsMatch"] is not True
-                    or entry["componentsMatch"] is not True):
-                raise ValueError(f"Invalid raster proof at {block['id']}")
+                    or proof["row"] != entry["row"]
+                    or not proof["observedGlyphs"]
+                    or proof["observedGlyphs"] != proof["expectedGlyphs"]
+                    or block["text"] != proof["editionText"].translate(DISPLAY_ARABIC)
+                    or any(check.get("vowelConflict") for check in proof.get("crossChecks", []))):
+                raise ValueError(f"Invalid glyph proof at {block['id']}")
     if accepted:
         raise ValueError("Accepted lines missing from the book")
     totals = counts(provenance)
     print(f"PASS: Yawshan rebuild byte-identical; 100 parts, {invocations} Spanish invocations; "
           f"Arabic: {totals['pdf-glyphs']} PDF glyphs ({len(attempts) - totals['pdf-glyphs']} "
-          f"rejected raster/mapping attempts), {totals['corpus']} corpus, {totals['online']} Wikisource, "
+          f"rejected glyph attempts), {totals['corpus']} corpus, {totals['online']} Wikisource, "
           f"{totals['image']} fallback units in "
           f"{sum(p['kind'] == 'image' for p in provenance)} crops")
 

@@ -52,20 +52,30 @@ const defaults: Settings = {
   method: 0,
 };
 let database: Promise<SQLite.SQLiteDatabase>;
-const db = () => (database ??= SQLite.openDatabaseAsync("risale-reader.db"));
+// Opening also creates the table, so a write issued before the initial load
+// (e.g. a settings change on the first frame) never hits a missing table.
+const db = () =>
+  (database ??= SQLite.openDatabaseAsync("risale-reader.db").then(async (d) => {
+    await d.execAsync(
+      "CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+    );
+    return d;
+  }));
 let queue = Promise.resolve();
+async function put(key: string, json: string) {
+  const d = await db();
+  await d.runAsync(
+    "INSERT OR REPLACE INTO state (key,value) VALUES (?,?)",
+    key,
+    json,
+  );
+}
 function write(key: string, value: unknown) {
+  const json = JSON.stringify(value);
   queue = queue
-    .then(async () => {
-      const d = await db();
-      await d.withTransactionAsync(async () => {
-        await d.runAsync(
-          "INSERT OR REPLACE INTO state (key,value) VALUES (?,?)",
-          key,
-          JSON.stringify(value),
-        );
-      });
-    })
+    .then(() => put(key, json))
+    // One retry covers a transient lock (e.g. the app resuming mid-write).
+    .catch(() => new Promise((r) => setTimeout(r, 250)).then(() => put(key, json)))
     .catch(() => Alert.alert(es.error));
   return queue;
 }
@@ -134,9 +144,6 @@ export function Store({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     (async () => {
       const d = await db();
-      await d.execAsync(
-        "CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
-      );
       const rows = await d.getAllAsync<{ key: string; value: string }>(
         "SELECT * FROM state",
       );

@@ -31,6 +31,7 @@ import {
   ArabicFontControls,
   arabicTypography,
   keepMarks,
+  showArabic,
   useArabicFonts,
 } from "../src/ui/arabic-typography";
 import { arabicDigits } from "../src/content/quran";
@@ -160,7 +161,7 @@ const BlockView = memo(function BlockView({
       [];
     for (const span of b.spans) {
       for (const part of (span.t === "arabic"
-        ? [span.text]
+        ? [showArabic(span.text)]
         : span.text.match(/\S+\s*|\s+/gu)) ?? []) {
         tokens.push({
           text: part,
@@ -292,7 +293,7 @@ const BlockView = memo(function BlockView({
           marginVertical: arabicSize ? 6 : 20,
         }}
       >
-        {b.verse ? keepMarks(b.text) : b.text || es.arabic}
+        {b.verse ? keepMarks(b.text) : showArabic(b.text) || es.arabic}
         {b.verse ? (
           <Text style={{ color: p.accent }}>{`\u00A0\u06DD${arabicDigits(b.verse)}`}</Text>
         ) : null}

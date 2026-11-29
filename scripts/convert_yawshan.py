@@ -13,7 +13,7 @@ import unicodedata as ud
 import pymupdf
 
 from convert_meal import ROOT, NUMBER, add_block, json_bytes, page_lines, pinned_pdf, text_spans
-from yawshan_glyphs import DEFAULT_ARIAL, EditionGlyphs, MIN_INK_COVERAGE, MIN_IOU, verify_raster
+from yawshan_glyphs import DEFAULT_ARIAL, EditionGlyphs, VOWEL_MARKS
 
 PDF = Path.home() / "Desktop/kitaplar/DOC-20260720-WA0023_260720_140751.pdf"
 SHA256 = "fd2cfcd00db17bb0d20540676eba24edfcd404a4cefd9db9de27fd3bd77b09ca"
@@ -31,11 +31,77 @@ REFRAIN = re.compile(r"^(\d+)\.\s*¡Glorificado seas!")
 CAP = re.compile(r"(?:<br\s*/?>|[۞§])")
 ARABIC_CHUNK = re.compile(r"[\u0600-\u06ff\s]+")
 ORTHOGRAPHY = str.maketrans("أإآٱىیھہک", "ااااييههك")
+VOCALIZED_ORTHOGRAPHY = ORTHOGRAPHY | {0x06EA: 0x0650, 0x0640: None}
+# In this edition the contextual CIDs also map to these two Arabic letters
+# in Arial's presentation cmap. Apply only after verifying the source text.
+DISPLAY_ARABIC = {0x06CC: 0x064A, 0x06BE: 0x0647}
+# Existing child anchors from the v1 bundle, including the starts of old
+# fallback runs. Keep those IDs when adjacent source rows remain images.
+LEGACY_CHILD_BLOCKS = {
+    "s24-b2-r14", "s24-b2-r15", "s25-b2-r3", "s25-b2-r4",
+    "s31-b2-r4", "s31-b2-r5", "s33-b4-r11", "s33-b4-r12",
+    "s37-b7-r7", "s37-b9-r12", "s63-b2-r2", "s64-b6-r19", "s64-b6-r20",
+    "s76-b2-r15", "s76-b2-r16", "s80-b2-r13", "s80-b2-r14", "s80-b2-r16",
+    "s80-b2-r17", "s80-b2-r18", "s80-b2-r19", "s87-b2-r2",
+}
 
 
 def skeleton(text):
     text = ud.normalize("NFKC", text).translate(ORTHOGRAPHY)
     return "".join(c for c in text if c != "ـ" and ud.category(c).startswith("L"))
+
+
+def vocalized(text):
+    text = ud.normalize("NFKC", text).translate(VOCALIZED_ORTHOGRAPHY)
+    return ud.normalize("NFC", " ".join(text.split()))
+
+
+def letter_vowels(text):
+    """Compare explicit vowels at the same normalized letter position."""
+    letters = []
+    # Some corpus lines write the long kasra with subscript alef. Treat
+    # it as kasra for conflict detection, while retaining the exact difference.
+    for char in text.translate({0x0656: 0x0650}):
+        if ud.category(char).startswith("L"):
+            letters.append([char, set()])
+        elif letters and char in VOWEL_MARKS:
+            letters[-1][1].add(char)
+    return letters
+
+
+def vowel_conflict(edition, reference):
+    left, right = map(letter_vowels, (edition, reference))
+    if [letter for letter, _ in left] != [letter for letter, _ in right]:
+        return True
+    return any(a and b and a != b for (_, a), (_, b) in zip(left, right, strict=True))
+
+
+def matched_sources(part, keys, corpus, online):
+    for key in sorted(keys):
+        if key in corpus:
+            yield corpus[key]
+        if key in online.get(part, {}):
+            yield {"kind": "online", "text": online[part][key], "source": ONLINE_URL,
+                   "license": ONLINE_LICENSE, "part": part}
+
+
+def cross_checks(part, key, line, corpus, online):
+    keys = {key}
+    if line:
+        keys.add(skeleton(line.text))
+    comparisons = []
+    for source in matched_sources(part, keys, corpus, online):
+        check = {k: v for k, v in source.items() if k != "text"}
+        if line:
+            observed, reference = vocalized(line.text), vocalized(source["text"])
+            check["status"] = "agree" if observed == reference else "disagree"
+            if observed != reference:
+                check.update(edition=observed, reference=reference,
+                             vowelConflict=vowel_conflict(observed, reference))
+        else:
+            check["status"] = "not compared"
+        comparisons.append(check)
+    return comparisons
 
 
 def phrases(text):
@@ -184,7 +250,6 @@ def arabic_parts(page, first, section_pair, target, corpus, online, provenance, 
     for i, section in enumerate(section_pair):
         start = 0 if i == 0 else ends[i - 1]
         end = ends[i]
-        candidates = online[first + i]
         pending = []
 
         def flush():
@@ -201,10 +266,7 @@ def arabic_parts(page, first, section_pair, target, corpus, online, provenance, 
 
         for j in range(start, end):
             key = rows[j].key
-            match = corpus.get(key)
-            if not match and key in candidates:
-                match = {"kind": "online", "text": candidates[key], "source": ONLINE_URL,
-                         "license": ONLINE_LICENSE, "part": first + i}
+            match = next(matched_sources(first + i, {key}, corpus, online), None)
             if match and not rows[j].refrain:
                 flush()
                 block = add_block(section, folio, "arabic", text=match["text"])
@@ -218,7 +280,7 @@ def arabic_parts(page, first, section_pair, target, corpus, online, provenance, 
 
 
 
-def upgrade_arabic(sections, provenance, upgrades, doc, target, arial):
+def upgrade_arabic(sections, provenance, upgrades, doc, target, arial, corpus, online):
     """Replace old Arabic slots in place. Split mixed slots with child IDs."""
     decoder = EditionGlyphs(doc, arial)
     by_block = {entry["block"]: entry for entry in provenance}
@@ -226,6 +288,7 @@ def upgrade_arabic(sections, provenance, upgrades, doc, target, arial):
     last_page = None
     for section in sections:
         replacement = []
+        part = int(section["id"][1:]) if section["id"].startswith("s") else 0
         for block in section["blocks"]:
             entry = by_block.get(block["id"])
             if block["id"] not in upgrades:
@@ -238,25 +301,23 @@ def upgrade_arabic(sections, provenance, upgrades, doc, target, arial):
                 last_page = page.number
             recognized = []
             for index in indices:
-                result, reason = candidates[index] or (None, "unsupported font")
+                line, reason = candidates[index]
                 clip = pymupdf.Rect(47, bounds[index], 306, bounds[index + 1])
+                if line:
+                    clip = line.ink + (-2, -1, 2, 1)
                 record = {"pdfPage": entry["pdfPage"], "bbox": list(clip), "anchor": block["id"],
                           "row": index + 1}
-                if result:
-                    text, size, rect = result
-                    clip = pymupdf.Rect(rect.x0 - 2, bounds[index], rect.x1 + 2, bounds[index + 1])
-                    record["bbox"] = list(clip)
-                    expected = entry.get("skeleton")
-                    if expected and skeleton(text) != expected:
-                        reason = "existing corpus or Wikisource skeleton disagrees"
-                    else:
-                        iou, coverage, components = verify_raster(page, clip, text, size, arial)
-                        record.update(iou=iou, inkCoverage=coverage, componentsMatch=components)
-                        if iou < MIN_IOU or coverage < MIN_INK_COVERAGE or not components:
-                            reason = "independent raster comparison below threshold"
+                if line:
+                    record.update(editionText=line.text, observedGlyphs=line.observed,
+                                  expectedGlyphs=line.expected)
+                checks = cross_checks(part, rows[index].key, line, corpus, online)
+                if checks:
+                    record["crossChecks"] = checks
+                if not reason and any(check.get("vowelConflict") for check in checks):
+                    reason = "cross-source letter or explicit vowel conflict"
                 if reason:
                     record["reason"] = reason
-                recognized.append((index, record, text if not reason else None))
+                recognized.append((index, record, line.text.translate(DISPLAY_ARABIC) if not reason else None))
                 attempts.append(record)
 
             if entry.get("scope") == "supplication" and any(
@@ -265,13 +326,11 @@ def upgrade_arabic(sections, provenance, upgrades, doc, target, arial):
                     record.setdefault("reason", "supplication retained intact after a line failed")
                 replacement.append(block)
                 continue
-            if all(text is None for _, _, text in recognized):
-                replacement.append(block)
-                continue
             del by_block[block["id"]]
             groups = []
             for index, record, text in recognized:
-                if groups and text is None and groups[-1][0][2] is None:
+                if (groups and text is None and groups[-1][0][2] is None
+                        and f"{block['id']}-r{index + 1}" not in LEGACY_CHILD_BLOCKS):
                     groups[-1].append((index, record, text))
                 else:
                     groups.append([(index, record, text)])
@@ -283,18 +342,21 @@ def upgrade_arabic(sections, provenance, upgrades, doc, target, arial):
                              "units": len(group)}
                 if text is None:
                     last = group[-1][0]
-                    clip = pymupdf.Rect(entry["bbox"][0], bounds[index], entry["bbox"][2], bounds[last + 1])
+                    clip = pymupdf.Rect(47, bounds[index], 306, bounds[last + 1])
                     name = f"{block_id}.jpg"
+                    if original_image := block.get("image"):
+                        original = pymupdf.Rect(entry["bbox"])
+                        clip.x0, clip.x1 = original.x0, original.x1
+                        if index == indices[0] and last == indices[-1]:
+                            clip = original
+                        if not group_index:
+                            name = original_image
                     new_block.update(text="", unresolved=True, **crop(page, clip, target, name))
                     new_entry.update(kind="image", bbox=list(clip))
                 else:
                     new_block["text"] = text
                     new_entry.update(kind="pdf-glyphs", bbox=record["bbox"], text=text,
-                                     skeleton=skeleton(text), iou=record["iou"],
-                                     inkCoverage=record["inkCoverage"], componentsMatch=True)
-                    if entry["kind"] in {"corpus", "online"}:
-                        new_entry["crossCheck"] = {key: entry[key] for key in
-                                                   ("kind", "source", "line", "part", "license") if key in entry}
+                                     skeleton=skeleton(text), row=index + 1)
                     record["block"] = block_id
                 replacement.append(new_block)
                 by_block[block_id] = new_entry
@@ -395,7 +457,7 @@ def build(pdf, output_dir, corpus_root=CORPUS, online_path=ONLINE, scan_path=SCA
             for line in spanish_lines(doc[arabic_page]):
                 add_block(section, arabic_page, "paragraph", spans=text_spans(line))
             sections.append(section)
-        attempts = upgrade_arabic(sections, provenance, upgrades, doc, target, arial)
+        attempts = upgrade_arabic(sections, provenance, upgrades, doc, target, arial, corpus, online)
     book = {"id": BOOK_ID, "title": TITLE, "author": "", "credits": [], "sections": sections}
     (output_dir / f"{BOOK_ID}.json").write_bytes(json_bytes(book))
     (target / "provenance.json").write_bytes(json_bytes(provenance))

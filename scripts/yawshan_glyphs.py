@@ -1,5 +1,5 @@
-"""Conservatively recover logical Unicode from the pinned edition's Arabic CFF."""
-from functools import lru_cache
+"""Recover and verify logical Unicode against the pinned edition's Arabic CFF."""
+from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
 import re
@@ -8,107 +8,140 @@ import unicodedata as ud
 import pymupdf
 from fontTools.cffLib import CFFFontSet
 from fontTools.pens.boundsPen import BoundsPen
+from fontTools.pens.recordingPen import DecomposingRecordingPen
 from fontTools.ttLib import TTFont
-from PIL import Image, ImageChops, ImageFilter, ImageFont, features
 
 DEFAULT_ARIAL = Path("/System/Library/Fonts/Supplemental/Arial.ttf")
-SCALE = 4
-MIN_IOU = .70
-MIN_INK_COVERAGE = .985
-INK_RADIUS = 3
+MIN_MARK_MARGIN = .10  # PDF points, after scoring overlap and centre distance
+MARK_TOLERANCE_EM = .025  # 0.22–0.40 pt at the edition's sizes
+VOWEL_MARKS = frozenset(chr(cp) for cp in (*range(0x064B, 0x0651), 0x0652, 0x06EA))
+
+# The source ToUnicode gives U+0000 for these CIDs. See the outline and
+# occurrence sheets in docs/content-report.md. The narrow 34xx glyphs are
+# stacked marks above a separately traced seat, including above lam-alef.
+EDITION_CODES = {
+    3416: "\u0654\u064e",
+    3418: "\u0654\u064f",
+    3419: "\u0654\u064c",
+    3420: "\u0654\u0652",
+    3778: "\u0644\u0644\u0647",
+    4101: "\u0627\u0644\u0644\u0647",
+}
+
+# Ink-centre intervals (CFF units), in logical letter order. For the
+# devotional ligatures the rightmost stem is alef or the first lam, the
+# middle mark anchor is the second lam, and the bowl is final heh.
+LIGATURE_REGIONS = {
+    3778: ((480, 597), (260, 453), (10, 223)),
+    4101: ((640, 751), None, (260, 453), (10, 223)),
+}
 
 
-@lru_cache(maxsize=48)
-def face(path, size):
-    return ImageFont.truetype(path, size * SCALE, layout_engine=ImageFont.Layout.RAQM)
+@dataclass
+class Base:
+    text: str
+    cid: int
+    x: float
+    size: float
+    ink: pymupdf.Rect
+    letters: list[str]
 
 
-@lru_cache(maxsize=1)
-def glyph_names(path):
-    with TTFont(path) as font:
-        if font["name"].getDebugName(6) != "ArialMT":
-            raise ValueError("Verification requires the ArialMT regular face")
-        return font.getGlyphOrder()
+@dataclass
+class Line:
+    text: str
+    ink: pymupdf.Rect
+    observed: list[int]
+    expected: list[int | None]
 
 
-def ink(image):
-    return image.histogram()[255]
+class JoiningForms:
+    def __init__(self, arial, mappings, bounds):
+        with TTFont(arial) as font:
+            if font["name"].getDebugName(6) != "ArialMT":
+                raise ValueError("Verification requires the ArialMT regular face")
+            self.names = font.getGlyphOrder()
+            self.cmap = {chr(cp): font.getGlyphID(name) for cp, name in font.getBestCmap().items()}
+        common = {cid: self.cmap[char] for cid, char in mappings.items() if char in self.cmap}
+        if len(common) < 70 or any(gid != cid for cid, gid in common.items()):
+            raise ValueError("Arial glyph order differs from the edition's CFF")
+        self.forms = {}
+        for code in range(0xFB50, 0xFEFD):
+            presentation = chr(code)
+            tag, _, sequence = ud.decomposition(presentation).partition(" ")
+            if tag in {"<isolated>", "<initial>", "<medial>", "<final>"} and presentation in self.cmap:
+                self.forms[ud.normalize("NFKC", presentation), tag[1:-1]] = self.cmap[presentation]
+        # The subset omits duplicate contextual IDs. Require exact equality
+        # of the reference outlines and advances, plus the same source letter,
+        # before using an edition CID for an absent presentation form.
+        with TTFont(arial) as font:
+            glyphs = font.getGlyphSet()
+
+            def signature(gid):
+                glyph = glyphs[self.names[gid]]
+                pen = DecomposingRecordingPen(glyphs)
+                glyph.draw(pen)
+                return tuple(pen.value), glyph.width
+
+            self.aliases = {}
+            for (letters, form), gid in list(self.forms.items()):
+                if gid in bounds:
+                    continue
+                candidates = [cid for cid, char in mappings.items()
+                              if cid in bounds and common.get(cid) == cid
+                              and ud.normalize("NFKC", char) == letters
+                              and signature(cid) == signature(gid)]
+                if len(candidates) == 1:
+                    self.forms[letters, form] = candidates[0]
+                    self.aliases[gid] = candidates[0]
+        self.forms[EDITION_CODES[3778], "isolated"] = 3778
+        self.forms[EDITION_CODES[4101], "isolated"] = 4101
+
+    def expected(self, text):
+        """Select contextual IDs from the RTL text alone, in left-to-right order."""
+        result = []
+        for word in text.split():
+            letters = text_letters(word)
+            # The edition's audited devotional ligatures represent the
+            # whole word when the second lam carries shadda and small alef.
+            unmarked = "".join(letters)
+            if unmarked in {EDITION_CODES[3778], EDITION_CODES[4101]} and "ل\u0651\u0670" in word:
+                result.append(self.forms[unmarked, "isolated"])
+                continue
+            units = []
+            for letter in letters:
+                if units and units[-1] == "\u0644" and letter in "\u0622\u0623\u0625\u0627":
+                    units[-1] += letter
+                else:
+                    units.append(letter)
+            joins = [False, *(self.joins_left(a) and self.joins_right(b)
+                              for a, b in zip(units, units[1:])), False]
+            for i, unit in enumerate(units):
+                before, after = joins[i:i+2]
+                form = {(False, False): "isolated", (True, False): "final",
+                        (False, True): "initial", (True, True): "medial"}[before, after]
+                gid = self.forms.get((unit, form))
+                if gid is None and form == "isolated":
+                    gid = self.cmap.get(unit)
+                result.append(gid)
+        return result[::-1]
+
+    def joins_left(self, text):
+        # Alef maksura is dual joining in the Unicode joining data even
+        # though Arial has only isolated and final presentation cmap entries.
+        return text in {"\u0640", "\u0649"} or (text, "initial") in self.forms
+
+    def joins_right(self, text):
+        return text == "\u0640" or (text, "final") in self.forms
 
 
-def components_match(original, dilated):
-    """Reject missing isolated ink, including small vowel marks and dots."""
-    width, height = original.size
-    support = dilated.tobytes()
-    pixels = {i for i, pixel in enumerate(original.tobytes()) if pixel}
-    while pixels:
-        pending = [pixels.pop()]
-        count = covered = 0
-        while pending:
-            index = pending.pop()
-            count += 1
-            covered += bool(support[index])
-            x, y = index % width, index // width
-            for neighbor_y in range(max(0, y - 1), min(height, y + 2)):
-                for neighbor_x in range(max(0, x - 1), min(width, x + 2)):
-                    neighbor = neighbor_y * width + neighbor_x
-                    if neighbor in pixels:
-                        pixels.remove(neighbor)
-                        pending.append(neighbor)
-        if count >= 4 and covered / count < .75:
-            return False
-    return True
-
-
-def verify_raster(page, clip, text, size, arial):
-    """Shape the whole line independently, without reusing PDF glyph positions."""
-    pix = page.get_pixmap(matrix=pymupdf.Matrix(SCALE, SCALE), clip=clip)
-    scan = Image.frombytes("RGB", (pix.width, pix.height), pix.samples).getchannel("G")
-    scan = scan.point(lambda value: 255 if value < 160 else 0)
-    bounds = scan.getbbox()
-    if not bounds:
-        return 0., 0., False
-    font = face(str(arial), round(size, 2))
-    shape = font.getmask(text, mode="L", direction="rtl")
-    shape = Image.frombytes("L", shape.size, bytes(shape)).point(
-        lambda value: 255 if value >= 95 else 0)
-    if not shape.getbbox():
-        return 0., 0., False
-    scan = scan.crop(bounds)
-    shape = shape.crop(shape.getbbox())
-    margin = 5
-    width = max(scan.width, shape.width) + margin * 2
-    height = max(scan.height, shape.height) + margin * 2
-    expected = Image.new("L", (width, height))
-    expected.paste(scan, (width - scan.width - margin, margin))
-    observed = Image.new("L", expected.size)
-    observed.paste(shape, (width - shape.width - margin, margin))
-    expected_ink, observed_ink = ink(expected), ink(observed)
-    # Whole-line translation of up to half a PDF point on either axis.
-    candidates = [ImageChops.offset(observed, x, y)
-                  for y in range(-2, 3) for x in range(-2, 3)]
-
-    def overlap(candidate):
-        return ink(ImageChops.multiply(expected, candidate))
-
-    closest = max(candidates, key=overlap)
-    intersection = overlap(closest)
-    union = expected_ink + observed_ink - intersection
-    dilated_expected = expected.filter(ImageFilter.MaxFilter(2 * INK_RADIUS + 1))
-    dilated_observed = closest.filter(ImageFilter.MaxFilter(2 * INK_RADIUS + 1))
-    coverage = min(ink(ImageChops.multiply(closest, dilated_expected)) / observed_ink,
-                   ink(ImageChops.multiply(expected, dilated_observed)) / expected_ink)
-    iou = intersection / union
-    components = (iou >= MIN_IOU and coverage >= MIN_INK_COVERAGE
-                  and components_match(expected, dilated_observed)
-                  and components_match(closest, dilated_expected))
-    return round(iou, 5), round(coverage, 5), components
+def text_letters(text):
+    # Take this before NFC can compose the edition's separate seat and hamza.
+    return [char for char in text if not ud.category(char).startswith("M")]
 
 
 class EditionGlyphs:
     def __init__(self, doc, arial):
-        if not features.check_feature("raqm"):
-            raise ValueError("Pillow requires libraqm (HarfBuzz and FriBidi) for RTL verification")
-        names = glyph_names(str(arial))
         self.fonts = set()
         self.codes = {}
         self.bounds = {}
@@ -117,40 +150,39 @@ class EditionGlyphs:
                 continue
             self.fonts.add(xref)
             cmap = doc.xref_stream(int(doc.xref_get_key(xref, "ToUnicode")[1].split()[0]))
-            mappings = re.findall(rb"<([\da-fA-F]{4})>\s+<([\da-fA-F]{4})>",
-                                  cmap.split(b"beginbfchar")[1].split(b"endbfchar")[0])
-            self.codes.update({int(cid, 16): chr(int(code, 16)) for cid, code in mappings})
+            for block in re.findall(rb"beginbfchar(.*?)endbfchar", cmap, re.S):
+                for code, target in re.findall(rb"<([\da-fA-F]{4})>\s+<([\da-fA-F]+)>", block):
+                    cid = int(code, 16)
+                    text = bytes.fromhex(target.decode()).decode("utf-16-be")
+                    if self.codes.setdefault(cid, text) != text:
+                        raise ValueError(f"Conflicting edition ToUnicode maps for CID {cid}")
             font = CFFFontSet()
             font.decompile(BytesIO(doc.extract_font(xref)[-1]), None)
             top = font[font.fontNames[0]]
             for label in top.charset[1:]:
                 cid = int(label[3:])
-                pen = BoundsPen(None)
+                pen = BoundsPen(None, ignoreSinglePoints=True)
                 top.CharStrings[label].draw(pen)
-                if pen.bounds:
-                    self.bounds[cid] = pen.bounds
-        # The legacy CFF uses Arial glyph IDs as CIDs. Confirm the reference
-        # face shares those IDs before consulting its names for an unmapped CID.
-        with TTFont(arial) as font:
-            cmap = font.getBestCmap()
-            common = [(cid, cmap[ord(char)]) for cid, char in self.codes.items()
-                      if ord(char) in cmap]
-            if len(common) < 70 or sum(cid < len(names) and names[cid] == name for cid, name in common) < 70:
-                raise ValueError("Arial glyph order differs from the edition's CFF")
-        for cid, char in self.codes.items():
-            if char != "\0" or cid >= len(names):
+                if pen.bounds and self.bounds.setdefault(cid, pen.bounds) != pen.bounds:
+                    raise ValueError(f"Conflicting edition outlines for CID {cid}")
+        self.forms = JoiningForms(arial, self.codes, self.bounds)
+        for cid, text in self.codes.items():
+            if text != "\0":
                 continue
-            if re.fullmatch(r"uni(?:06[0-9A-F]{2})+", names[cid]):
-                decoded = "".join(chr(int(code, 16)) for code in
-                                  re.findall(r"06[0-9A-F]{2}", names[cid]))
-                if all(ud.category(c).startswith("M") for c in decoded):
-                    self.codes[cid] = decoded
+            if cid in EDITION_CODES:
+                self.codes[cid] = EDITION_CODES[cid]
+            elif cid < len(self.forms.names):
+                name = self.forms.names[cid]
+                if re.fullmatch(r"uni(?:06[0-9A-F]{2})+", name):
+                    decoded = "".join(chr(int(code, 16)) for code in re.findall(r"06[0-9A-F]{2}", name))
+                    if all(ud.category(c).startswith("M") for c in decoded):
+                        self.codes[cid] = decoded
 
     def candidates(self, page, rows):
-        """Assign marks to a single row by baseline and size, then to a base."""
+        """Assign each trace to the closest Arabic baseline and verify the row."""
         xrefs = {font[0] for font in page.get_fonts() if font[3].endswith("+ArialMT")}
         if not xrefs or not xrefs <= self.fonts:
-            return [None] * len(rows)
+            return [(None, "unsupported font")] * len(rows)
         traces = [[] for _ in rows]
         for span in page.get_texttrace():
             if span["font"] != "ArialMT":
@@ -171,58 +203,74 @@ class EditionGlyphs:
 
     def decode(self, baseline, glyphs):
         bases, marks, missing = [], [], set()
-        rect = pymupdf.Rect()
+        ink = pymupdf.Rect()
         for text, cid, x, y, size in glyphs:
+            rect = pymupdf.Rect()
             if cid in self.bounds:
                 left, bottom, right, top = self.bounds[cid]
                 factor = size / 1000
-                rect |= pymupdf.Rect(x + left * factor, y - top * factor,
-                                     x + right * factor, y - bottom * factor)
+                rect = pymupdf.Rect(x + left * factor, y - top * factor,
+                                    x + right * factor, y - bottom * factor)
+                ink |= rect
             if not text or text == "\0" or cid not in self.bounds and text != " ":
                 missing.add(cid)
-            elif text != " " and all(ud.category(ch).startswith("M") for ch in text):
-                bounds = self.bounds[cid]
-                marks.append((text, x + bounds[0] * size / 1000, x + bounds[2] * size / 1000))
+            elif text != " " and not text_letters(text):
+                marks.append((text, rect))
             elif text == " " or (abs(baseline - y) < 3 and text.isalpha()):
-                bases.append([text, x, size, cid])
+                bases.append(Base(text, cid, x, size, rect, list(text)))
             else:
                 missing.add(cid)
         if missing:
             return None, "unmapped or non-letter CFF glyphs: " + ",".join(map(str, sorted(missing)))
-        if not bases:
+        if not any(base.text != " " for base in bases):
             return None, "no letter glyphs"
-        bases.sort(key=lambda base: -base[1])
-        size = bases[0][2]
-        for mark, left, right in marks:
-            options = []
-            for index, (text, x, _, cid) in enumerate(bases):
-                if text == " ":
-                    continue
-                # The visual advance cell begins at the original glyph origin;
-                # include the ink bearings for tight adjacent traces.
-                bounds = self.bounds[cid]
-                start = x + min(0, bounds[0]) * size / 1000
-                end = x + bounds[2] * size / 1000
-                if index:
-                    end = max(end, bases[index - 1][1])
-                overlap = max(0., min(end, right) - max(start, left))
-                distance = abs((start + end - left - right) / 2)
-                if overlap > 0:
-                    options.append((overlap - .05 * distance, index))
-            if not options:
-                return None, "detached combining mark"
-            options.sort(reverse=True)
-            if len(options) > 1 and options[0][0] - options[1][0] < .10:
-                return None, "ambiguous combining mark"
-            index = options[0][1]
-            # A ligature has multiple logical letters. Allow a displaced mark
-            # only when it clearly falls in the leftmost (final letter) area.
-            text, x, _, cid = bases[index]
-            if sum(letter.isalpha() for letter in text) > 1:
-                bounds = self.bounds[cid]
-                midpoint = x + (bounds[0] + bounds[2]) * size / 2000
-                if (left + right) / 2 >= midpoint:
-                    return None, "mark over a multi-letter ligature"
-            bases[index][0] += mark
-        text = ud.normalize("NFC", " ".join("".join(g[0] for g in bases).split()))
-        return (text, size, rect), None
+        bases.sort(key=lambda base: -base.x)
+        for mark, rect in marks:
+            reason = self.attach(mark, rect, bases)
+            if reason:
+                return None, reason
+        logical = " ".join("".join("".join(base.letters) for base in bases).split())
+        expected = self.forms.expected(logical)
+        observed = [base.cid for base in reversed(bases) if base.text != " "]
+        line = Line(ud.normalize("NFC", logical), ink, observed, expected)
+        return line, None if observed == expected else "contextual glyph sequence mismatch"
+
+    def attach(self, mark, ink, bases):
+        options = []
+        centre = (ink.x0 + ink.x1) / 2
+        for i, base in enumerate(bases):
+            if base.text == " ":
+                continue
+            start = min(base.x, base.ink.x0)
+            end = max(base.ink.x1, bases[i - 1].x) if i else base.ink.x1
+            overlap = max(0., min(end, ink.x1) - max(start, ink.x0))
+            distance = abs((start + end) / 2 - centre)
+            if overlap > 0:
+                options.append((overlap - .05 * distance, i))
+        if not options:
+            return "detached combining mark"
+        options.sort(reverse=True)
+        if len(options) > 1 and options[0][0] - options[1][0] < MIN_MARK_MARGIN:
+            return "ambiguous combining mark"
+        base = bases[options[0][1]]
+        tolerance = MARK_TOLERANCE_EM * base.size
+        if not base.ink.x0 - tolerance <= centre <= base.ink.x1 + tolerance:
+            return "combining mark centre outside base ink"
+        letter = 0
+        if base.cid in LIGATURE_REGIONS:
+            x = (centre - base.x) * 1000 / base.size
+            positions = [i for i, region in enumerate(LIGATURE_REGIONS[base.cid])
+                         if region and region[0] <= x <= region[1]]
+            if len(positions) != 1:
+                return "ambiguous combining mark over a ligature"
+            letter = positions[0]
+        elif len(base.letters) > 1:
+            # A lam-alef outline crosses both stems. An independently
+            # positioned mark cannot be attributed safely from the full box.
+            return "ambiguous combining mark over a ligature"
+        existing = base.letters[letter][1:]
+        marks = existing + mark
+        if len(set(marks)) != len(marks) or sum(ch in VOWEL_MARKS for ch in marks) > 1:
+            return "conflicting combining marks on one letter"
+        base.letters[letter] += mark
+        return None

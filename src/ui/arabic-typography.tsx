@@ -24,6 +24,10 @@ export const clampSize = (n: number) =>
 // each mark on its word's line; attaching it instead makes Scheherazade draw
 // "رَيْبَۛ" like "ث". Display only: the data stays verbatim.
 export const keepMarks = (t: string) => t.replace(/ ([\u06D6-\u06DC])/g, "\u00A0$1");
+// Ottoman-typed editions write the long (vertical) kasra as U+06EA, which naskh
+// faces draw as a diamond. Show it as U+0656 like the Risale-i Nur corpus
+// ("رَحٖيمُ"). One code unit for one, so selection offsets stay valid.
+export const showArabic = (t: string) => t.replace(/\u06EA/g, "\u0656");
 
 const faces = {
   AmiriQuran_400Regular,
