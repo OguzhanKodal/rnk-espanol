@@ -14,7 +14,7 @@
     },
     {
       "id": "el-coran-significado",
-      "title": "El Corán – Significado en español",
+      "title": "La traducción del sagrado Corán",
       "shelf": "coran",
       "available": true
     },
@@ -32,25 +32,25 @@
     },
     {
       "id": "las-palabras",
-      "title": "Las Palabras",
+      "title": "Palabras",
       "shelf": "coleccion",
       "available": false
     },
     {
       "id": "las-cartas",
-      "title": "Las Cartas",
+      "title": "Cartas",
       "shelf": "coleccion",
       "available": false
     },
     {
       "id": "los-destellos",
-      "title": "Los Destellos",
+      "title": "Destellos",
       "shelf": "coleccion",
       "available": true
     },
     {
       "id": "los-rayos",
-      "title": "Los Rayos",
+      "title": "Rayos",
       "shelf": "coleccion",
       "available": false
     },
@@ -119,6 +119,36 @@
       "title": "Tratado sobre los Enfermos",
       "shelf": "breves",
       "available": true
+    },
+    {
+      "id": "los-tratados-sobre-la-sinceridad",
+      "title": "Los Tratados sobre la Sinceridad",
+      "shelf": "breves",
+      "available": false
+    },
+    {
+      "id": "tratado-sobre-los-ancianos",
+      "title": "Tratado sobre los Ancianos",
+      "shelf": "breves",
+      "available": false
+    },
+    {
+      "id": "una-suplica",
+      "title": "Una Súplica",
+      "shelf": "breves",
+      "available": false
+    },
+    {
+      "id": "el-signo-supremo",
+      "title": "El Signo Supremo",
+      "shelf": "breves",
+      "available": false
+    },
+    {
+      "id": "palabra-veintitres",
+      "title": "Palabra Veintitrés",
+      "shelf": "breves",
+      "available": false
     }
   ]
 }

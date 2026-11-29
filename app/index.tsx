@@ -23,6 +23,20 @@ const coverArt = {
   cevsen: require("../assets/covers/cevsen.jpg"),
   small: require("../assets/covers/breves.jpg"),
 };
+// Printed covers of the small books (front face of the publisher's mockups).
+const smallCovers: Record<string, number> = {
+  "el-signo-supremo": require("../assets/covers/breves/el-signo-supremo.jpg"),
+  "los-tratados-sobre-la-sinceridad": require("../assets/covers/breves/los-tratados-sobre-la-sinceridad.jpg"),
+  "palabra-veintitres": require("../assets/covers/breves/palabra-veintitres.jpg"),
+  "palabras-pequenas": require("../assets/covers/breves/palabras-pequenas.jpg"),
+  "ramadan-frugalidad-agradecimiento": require("../assets/covers/breves/ramadan-frugalidad-agradecimiento.jpg"),
+  "tratado-sobre-el-ego-y-el-atomo": require("../assets/covers/breves/tratado-sobre-el-ego-y-el-atomo.jpg"),
+  "tratado-sobre-la-naturaleza": require("../assets/covers/breves/tratado-sobre-la-naturaleza.jpg"),
+  "tratado-sobre-la-resurreccion": require("../assets/covers/breves/tratado-sobre-la-resurreccion.jpg"),
+  "tratado-sobre-los-ancianos": require("../assets/covers/breves/tratado-sobre-los-ancianos.jpg"),
+  "tratado-sobre-los-enfermos": require("../assets/covers/breves/tratado-sobre-los-enfermos.jpg"),
+  "una-suplica": require("../assets/covers/breves/una-suplica.jpg"),
+};
 type CoverLook = keyof typeof coverArt;
 const coverLook = (book: CatalogBook): CoverLook =>
   book.shelf === "breves"
@@ -87,6 +101,7 @@ const Cover = memo(function Cover({ book }: { book: CatalogBook }) {
   const longestWord = Math.max(...book.title.split(/\s+/).map((t) => t.length));
   const baseSize = long > 25 ? 10 : long > 14 ? 12 : 14;
   const titleSize = Math.min(baseSize * k, (w - 2 * padX) / (longestWord * 0.55));
+  const printed = small ? smallCovers[book.id] : undefined;
   return (
     <View
       style={{
@@ -102,7 +117,7 @@ const Cover = memo(function Cover({ book }: { book: CatalogBook }) {
       }}
     >
       <Image
-        source={coverArt[look]}
+        source={printed ?? coverArt[look]}
         resizeMode="stretch"
         style={{
           position: "absolute",
@@ -123,56 +138,58 @@ const Cover = memo(function Cover({ book }: { book: CatalogBook }) {
           width: Math.round(16 * k),
         }}
       />
-      <View
-        style={{
-          flex: 1,
-          justifyContent: "center",
-          alignItems: "center",
-          paddingHorizontal: padX,
-        }}
-      >
-        {collection && (
-          <Label
-            style={{
-              fontFamily: "EBGaramond_600SemiBold",
-              fontSize: 5.5 * k,
-              color: gold,
-              textAlign: "center",
-              ...engraved,
-            }}
-          >
-            {es.fromCollection}
-          </Label>
-        )}
-        <Label
-          numberOfLines={5}
+      {!printed && (
+        <View
           style={{
-            fontFamily: "PlayfairDisplay_700Bold",
-            fontSize: titleSize,
-            lineHeight: Math.round(titleSize * 1.2 * 10) / 10,
-            color: gold,
-            textAlign: "center",
-            marginVertical: 5 * k,
-            ...engraved,
+            flex: 1,
+            justifyContent: "center",
+            alignItems: "center",
+            paddingHorizontal: padX,
           }}
         >
-          {book.title.replace(/-/g, "-\u2060")}
-        </Label>
-        {collection && (
+          {collection && (
+            <Label
+              style={{
+                fontFamily: "EBGaramond_600SemiBold",
+                fontSize: 5.5 * k,
+                color: gold,
+                textAlign: "center",
+                ...engraved,
+              }}
+            >
+              {es.fromCollection}
+            </Label>
+          )}
           <Label
+            numberOfLines={5}
             style={{
-              fontFamily: "EBGaramond_700Bold",
-              fontSize: 6.5 * k,
-              lineHeight: 7.5 * k,
+              fontFamily: "PlayfairDisplay_700Bold",
+              fontSize: titleSize,
+              lineHeight: Math.round(titleSize * 1.2 * 10) / 10,
               color: gold,
               textAlign: "center",
+              marginVertical: 5 * k,
               ...engraved,
             }}
           >
-            {"Bediüzzaman\nSaid Nursî"}
+            {book.title.replace(/-/g, "-\u2060")}
           </Label>
-        )}
-      </View>
+          {collection && (
+            <Label
+              style={{
+                fontFamily: "EBGaramond_700Bold",
+                fontSize: 6.5 * k,
+                lineHeight: 7.5 * k,
+                color: gold,
+                textAlign: "center",
+                ...engraved,
+              }}
+            >
+              {"Bediüzzaman\nSaid Nursî"}
+            </Label>
+          )}
+        </View>
+      )}
     </View>
   );
 });

@@ -9,27 +9,27 @@
     },
     {
       "id": "significado",
-      "title": "Significado en español",
+      "title": "La traducción del sagrado Corán",
       "shelf": "coran",
       "available": false,
       "coverColor": "#57402e"
     },
     {
       "id": "palabras",
-      "title": "Las Palabras",
+      "title": "Palabras",
       "shelf": "coleccion",
       "available": false
     },
     {
       "id": "cartas",
-      "title": "Las Cartas",
+      "title": "Cartas",
       "shelf": "coleccion",
       "available": false,
       "coverColor": "#314858"
     },
     {
       "id": "destellos",
-      "title": "Los Destellos",
+      "title": "Destellos",
       "shelf": "coleccion",
       "available": false,
       "coverColor": "#3e5142"

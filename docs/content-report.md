@@ -616,7 +616,7 @@ Resultado: 447 apariciones = 398 altas + 20 medias + 2 fusionadas + 27 imágenes
 
 ## Corán - Cevsen
 
-### El Corán – Significado en español
+### La traducción del sagrado Corán
 
 - Source edition `kuranmeal.pdf`, SHA-256 `b3f9cf1594630792ce4cb6fe899a23fd270716ca4a968f809f8cc1f39edc106b`. The file starts directly with the first sura, has 448 leaves (printed folios 4–451), and names no translator or publisher in its pages or metadata. The publisher granted use according to the project brief. The app's credits are empty.
 - The converter separates the sura headings, introductory lines, basmalas, verse numbers, running heads, superscript references, and footnotes by their PDF typography. Sura 1 has no printed introduction. The two printed headings with footnote references retain the marker on the heading block and omit it from the navigation title. The three compound hyphens that meet a line break and the closing hyphen of a parenthetical aside are preserved.
