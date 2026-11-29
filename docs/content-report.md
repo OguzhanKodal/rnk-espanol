@@ -625,27 +625,48 @@ Resultado: 447 apariciones = 398 altas + 20 medias + 2 fusionadas + 27 imágenes
 
 ### Yawshan al-Kabir
 
-- Source edition `DOC-20260720-WA0023_260720_140751.pdf`, SHA-256 `fd2cfcd00db17bb0d20540676eba24edfcd404a4cefd9db9de27fd3bd77b09ca`. The 106 PDF pages include a front cover, 100 numbered parts in paired Arabic and Spanish pages, two supplementary supplications, and a decorative back cover. No translator or publisher is credited. The Spanish retains the edition's 999 numbered invocations, variations in capitalization, and refrain numbers.
-- For PDF pages 93, 95, 97, 99 and 101, the Spanish text was transcribed from the scans and visually checked against the rendered pages. The hash-pinned transcription lives in the ignored `scripts/arabic_overrides_yawshan_scan.json`. For the digital pages, PDF ligatures are expanded into their printed letters, including the Calibri glyph extracted as `Ɵ` for “ti.”
-- Arabic text is accepted only when the PDF's visual glyph order, read from right to left and normalized with NFKC, agrees with the source's consonant skeleton. Corpus matches preserve NFC text and record the file and line in the local provenance JSON. The historical prayer in the Wikisource edition is transcribed from works by al-Kafʿamī. The online transcription is used under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) and attributed to the contributors to [Arabic Wikisource, revision 496858](https://ar.wikisource.org/?oldid=496858). Only matches in the corresponding numbered part are accepted. Arabic variants, unrecognized glyphs, and scanned Arabic are displayed as original JPEG crops.
-- Arabic coverage is 70 corpus lines, 277 Wikisource lines, and 674 fallback units in 176 crops. The fallback units comprise 662 digital rows, 10 scanned part crops and 2 supplementary supplication crops. The local `assets/books/yawshan-al-kabir/provenance.json` maps each block to its source text or crop rectangle.
+- Source edition `DOC-20260720-WA0023_260720_140751.pdf`, SHA-256 `fd2cfcd00db17bb0d20540676eba24edfcd404a4cefd9db9de27fd3bd77b09ca`. The 106 PDF pages include 100 numbered parts and two supplementary supplications. The 999 numbered Spanish invocations and all original block IDs were checked against the previous build. New blocks inside a former run of crops use the original ID followed by `-r<PDF row>`.
+- The pinned Spanish scan transcription for PDF pages 93, 95, 97, 99 and 101 stays in the ignored `scripts/arabic_overrides_yawshan_scan.json`. Digital Spanish extraction still expands the Calibri glyph `Ɵ` to “ti.”
+- The converter reads positions and CIDs from PyMuPDF character traces. It reads the embedded ArialMT CFF bounds and ToUnicode maps and checks the reference font's glyph ordering. It reads the bases right to left, applies NFKC to presentation forms, and attaches marks by horizontal overlap and baseline. It uses recognized reference-font mark names for unmapped CIDs with matching glyph IDs. Unresolved CIDs such as 4101 have unreliable or absent Unicode mappings. The converter retains their original images.
+- Pillow with libraqm shapes each complete line in RTL using regular ArialMT at the PDF font size. The reference face on the tested Mac had SHA-256 `525979822591a3447cfc49d943d6f7683508e25543407871c0ed8fed05fd2bd9`. The proof compares ink masks at 4 pixels per PDF point with a single translation over ±2 pixels after aligning the ink bounds. It requires exact-pixel IoU ≥ 0.70, bidirectional ink coverage ≥ 0.985 after a 3-pixel dilation, and ≥ 75% local support for each connected ink component of at least 4 pixels in either direction. The IoU floor tolerates differences in rasterization and mark placement. The coverage and component floors reject missing or substantially displaced small marks. The existing corpus or Wikisource consonant skeleton must also agree where a matched entry exists.
+- 28 of 1,050 digital rows passed, including 14 previously displayed as crops. Part 25's `s25-b2-r3` on PDF page 26 scored 0.82511 IoU and 0.99789 coverage. PDF page 2 row 5 scored 0.72161 IoU but only 0.96496 coverage, so it kept its original source. The 1,022 rejected attempts consist of 974 raster failures and 48 unmapped or non-letter glyph failures. Both supplications (41 rows across PDF pp. 102 and 104) stayed intact as images.
+- Final coverage is 28 PDF lines, 65 local corpus lines, 268 Wikisource lines, and 660 fallback units in 184 JPEG crops. The fallback units are 648 digital part rows, 10 scanned parts on PDF pp. 92, 94, 96, 98 and 100, and the two supplications. `assets/books/yawshan-al-kabir/provenance.json` records each final block's source and location. `glyph-verification.json` in the same directory gives every digital attempt's original block, PDF page, one-based row, crop rectangle, and scores or rejection reason.
+- Existing Wikisource matches stay restricted to the corresponding numbered part. The text is attributed to contributors to [Arabic Wikisource, revision 496858](https://ar.wikisource.org/?oldid=496858) and used under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
 
 ### Yasin y Yawshan al-Kabir (caligrafía)
 
-- Source `cevsen.pdf`, SHA-256 `7392333fc96c23e8de1e135c269293d2f55de5194f04a7433372d0db4b235ac6`. PDF pages 1–8 contain Sura Yasin. Page 9 introduces Yawshan al-Kabir, page 10 has a short Ottoman Turkish introduction, and pages 11–61 contain Yawshan and its closing supplication. All 61 pages are retained. The scan shows no named translator or calligrapher.
-- The converter renders each page at the scan's native 300 dpi to a JPEG with quality 85. This keeps the original color and yields 14.46 MB for all 61 pages. The validator compares the manifest and all JPEGs byte for byte.
+- Source `cevsen.pdf`, SHA-256 `7392333fc96c23e8de1e135c269293d2f55de5194f04a7433372d0db4b235ac6`. The reader uses verbatim app Tanzil Uthmani text for Yasin, including its bismillah, and verifies that the bismillah and verse 1 reassemble to the exact source record. The UI uses the Quran reader's verse markers.
+- The visual page check found the following first and last verses, including partial verses at the edges. Each complete verse is anchored to the PDF page on which it starts.
+
+| PDF page | First verse | Last verse |
+| --- | ---: | ---: |
+| 1 | 1 | 9 |
+| 2 | 9 | 19 |
+| 3 | 19 | 30 |
+| 4 | 30 | 40 |
+| 5 | 40 | 50 |
+| 6 | 50 | 62 |
+| 7 | 62 | 72 |
+| 8 | 72 | 83 |
+
+- Yawshan has 100 sequentially numbered refrains in both sources. The calligraphy inserts `يا` after `سبحانك` in all 100 refrains. Its final appeal uses `خلصنا` in parts 1–30 and 91–100, `أجرنا` in parts 31–60 and `نجّنا` in parts 61–90. The Spanish edition uses `خلصنا` throughout the numbered parts. The scan also displays the invocation and refrain numbers inside the Arabic composition. Part 24 has eleven invocations in both sources. Parts 73 and 86 have nine each in both sources. The opening and closing invocation comparison was a visual boundary check. A complete word-by-word collation of the invocations and closing supplication remains open.
+- The original title and Ottoman Turkish introduction stay on PDF pp. 9–10. Every Yawshan part failed the refrain comparison, so PDF pp. 11–58 stay as original images. The closing prayer starts on p. 58 and continues to p. 61, while the Spanish edition lays it out in two supplementary sections. Its complete wording was not independently verified, so pp. 59–61 stay as images too.
+- The converter removes the eight replaced JPEGs and keeps 53 original 300 dpi JPEGs (12.48 MB, previously 14.46 MB). Old `page-N` progress and deep links land on the corresponding source page in the sectioned reader.
 
 ### Rebuild
 
-The three PDFs default to `~/Desktop/kitaplar/`. They are read-only inputs. The Yawshan corpus defaults to the local Turkish Risale collection. Supply the visually checked scan overrides and fetch the pinned Wikisource revision before rebuilding Yawshan.
+The source PDFs default to `~/Desktop/kitaplar/`. Use the checked Spanish scan overrides, the Turkish corpus, the pinned Wikisource revision and the same ArialMT verification face for a byte-identical rebuild. Supply another path to the reference face with `--arial` if needed.
 
 ```sh
 curl -fsSLG 'https://ar.wikisource.org/w/index.php' \
   --data-urlencode 'title=دعاء الجوشن الكبير' \
   --data-urlencode 'oldid=496858' --data-urlencode 'action=raw' \
   -o assets/books/yawshan-wikisource.txt
-for task in convert_meal convert_yawshan convert_calligraphy \
-            validate_meal validate_yawshan validate_calligraphy validate; do
+for task in convert_yawshan validate_yawshan; do
+  uv run --python 3.14 --with pymupdf==1.28.2 --with fonttools==4.69.1 \
+    --with pillow==13.0.0 python "scripts/$task.py"
+done
+for task in convert_meal convert_calligraphy validate_meal validate_calligraphy validate; do
   uv run --python 3.14 --with pymupdf==1.28.2 python "scripts/$task.py"
 done
 node scripts-ui/gen-registry.mjs
@@ -653,7 +674,7 @@ node scripts-ui/gen-registry.mjs
 
 ### Reader verification
 
-Expo Go displayed the translation opening, the notes on folio 5, Yawshan part 1, and calligraphy page 1. A temporary development setting produced the 2.5× calligraphy capture. The capture verifies the zoomed layout, while physical pinch input remains untested. The temporary setting was removed. Expo Go also displayed calligraphy page 4 in dark mode and reopened it at page 4 after switching back to the light theme.
+The Yawshan reader shares the Quran reader's `quranFont` and `quranSize` so the chosen Arabic style follows the reader between all three books. The fonts load when the Quran or a Yawshan text reader opens. Expo Go displayed Yawshan parts 1 and 25 and calligraphy Yasin and Yawshan starts using Amiri Quran and Scheherazade New in light and dark themes. The calligraphy Yawshan page remains an image in both settings. The before-and-after Android Expo export measured 50.35 MB and 48.29 MB respectively.
 
 ## Ocho libros breves en PDF de Word
 

@@ -15,9 +15,11 @@ import { es } from "../i18n/es";
 export function ThemePicker({
   visible,
   onClose,
+  typography,
 }: {
   visible: boolean;
   onClose: () => void;
+  typography?: React.ReactNode;
 }) {
   const p = usePalette(),
     { settings, update } = useStore(),
@@ -100,17 +102,18 @@ export function ThemePicker({
               />
             </Pressable>
           </View>
-          <Label
-            style={{
-              fontSize: 14,
-              color: p.muted,
-              marginTop: 8,
-              marginBottom: 18,
-            }}
-          >
-            {es.themeHint}
-          </Label>
+          {!typography && (
+            <Label style={{ fontSize: 14, color: p.muted, marginTop: 8, marginBottom: 18 }}>
+              {es.themeHint}
+            </Label>
+          )}
           <ScrollView style={{ borderRadius: 21 }} bounces={false}>
+            {typography && (
+              <View style={{ paddingVertical: 16, gap: 16 }}>
+                {typography}
+                <Label style={{ fontSize: 14, color: p.muted }}>{es.themeHint}</Label>
+              </View>
+            )}
             {palettes.map((t, i) => (
               <Pressable
                 key={i}

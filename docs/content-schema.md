@@ -40,7 +40,8 @@ type Section = {
 type Block =
   | { id: string; type: "heading"; level: 1 | 2 | 3; text: string; page: number }
   | { id: string; type: "paragraph"; spans: Span[]; page: number }
-  | { id: string; type: "arabic"; text: string; page: number; unresolved?: true; image?: string; imageSize?: [number, number] } // standalone, centered, red, RTL
+  | { id: string; type: "arabic"; text: string; page: number; verse?: number; unresolved?: true; image?: string; imageSize?: [number, number] } // standalone, centered, red, RTL
+  | (PageImage & { type: "pageImage"; page: number })
   | { id: string; type: "note"; spans: Span[]; page: number }                      // bracketed intro notes, italic
   | { id: string; type: "pageBreak"; page: number };                                // emitted where a printed page starts
 
@@ -53,6 +54,8 @@ type Span =
 
 Rules
 - Block ids are stable across reruns of the converter (`<sectionId>-b<index>`), because highlights/notes are anchored to `blockId + start/end character offset` over the concatenated span text of that block.
+- A split Yawshan crop keeps its original block ID on the first resulting block. Subsequent rows append `-r<PDF row>` to that ID.
+- A sectioned book can include `pageImage` blocks for full original pages. An Arabic block from the app's Tanzil data can carry a separate `verse` number for display.
 - `page` is the source page where the block starts. The first book uses printed folios. A Word manuscript uses the one-based page position in its Microsoft Word PDF export.
 - `unresolved: true` arabic has `text: ""` and the app shows a small grey "[árabe]" marker.
 - An unresolved Arabic block or span may carry `image` and `imageSize: [width, height]`. Transparent PNG blocks are tinted with the Arabic color. JPEG blocks retain their original colors and paper. Inline spans remain untinted and fit within one line. The registry bundles PNG and JPEG assets under `assets/books/<bookId>/`.

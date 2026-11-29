@@ -42,11 +42,13 @@ export type Block =
       type: "arabic";
       text: string;
       page: number;
+      verse?: number;
       unresolved?: true;
       /** Manuscript PNG shown when the Arabic could not be recovered as text. */
       image?: string;
       imageSize?: [number, number];
     }
+  | (PageImage & { type: "pageImage"; page: number })
   | { id: string; type: "note"; spans: Span[]; page: number }
   | { id: string; type: "pageBreak"; page: number };
 export type Span =

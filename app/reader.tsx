@@ -21,11 +21,19 @@ import {
   TextInput,
   Alert,
   Image,
+  ActivityIndicator,
 } from "react-native";
 import { useLocalSearchParams, router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import * as Clipboard from "expo-clipboard";
+import {
+  ArabicFontControls,
+  arabicTypography,
+  keepMarks,
+  useArabicFonts,
+} from "../src/ui/arabic-typography";
+import { arabicDigits } from "../src/content/quran";
 import { bookImage, getBook } from "../src/content/load";
 import { Block, Span, TextBook } from "../src/content/types";
 import { PageReader } from "../src/ui/page-reader";
@@ -115,6 +123,8 @@ const BlockView = memo(function BlockView({
   bookId,
   fontSize,
   font,
+  arabicFont,
+  arabicSize,
   color,
   muted,
   selection,
@@ -129,6 +139,8 @@ const BlockView = memo(function BlockView({
   bookId: string;
   fontSize: number;
   font: string;
+  arabicFont?: string;
+  arabicSize?: number;
   color: string;
   muted: string;
   selection?: Selection;
@@ -246,6 +258,16 @@ const BlockView = memo(function BlockView({
         {b.text}
       </Text>
     );
+  if (b.type === "pageImage")
+    return (
+      <ManuscriptImage
+        bookId={bookId}
+        name={b.image}
+        size={b.imageSize}
+        fontSize={fontSize}
+        color={p.arabic}
+      />
+    );
   if (b.type === "arabic" && b.image)
     return (
       <ManuscriptImage
@@ -259,16 +281,21 @@ const BlockView = memo(function BlockView({
   if (b.type === "arabic")
     return (
       <Text
+        selectable={arabicSize ? true : undefined}
         style={{
-          fontFamily: "Amiri_400Regular",
-          fontSize: fontSize + 5,
+          fontFamily: arabicFont ?? "Amiri_400Regular",
+          fontSize: arabicSize ?? fontSize + 5,
+          lineHeight: arabicSize ? arabicSize * 2.1 : undefined,
           color: p.arabic,
           writingDirection: "rtl",
           textAlign: "center",
-          marginVertical: 20,
+          marginVertical: arabicSize ? 6 : 20,
         }}
       >
-        {b.text || es.arabic}
+        {b.verse ? keepMarks(b.text) : b.text || es.arabic}
+        {b.verse ? (
+          <Text style={{ color: p.accent }}>{`\u00A0\u06DD${arabicDigits(b.verse)}`}</Text>
+        ) : null}
       </Text>
     );
   return (
@@ -317,19 +344,35 @@ export default function Reader() {
   const book = getBook(params.book ?? "muestra");
   // A changed route is a new reading destination, even when Router reuses the screen.
   const key = `${book.id}:${params.block}:${params.page}`;
+  if (book.kind !== "pages" &&
+      (book.id === "yawshan-al-kabir" || book.id === "yasin-yawshan-caligrafia")) {
+    return <YawshanReader key={key} book={book} params={params} />;
+  }
   return book.kind === "pages" ? (
     <PageReader key={key} book={book} block={params.block} page={params.page} />
   ) : (
     <ReaderContent key={key} book={book} params={params} />
   );
 }
+type ReaderProps = {
+  book: TextBook;
+  params: { block?: string; page?: string; dev?: string };
+};
+
+function YawshanReader(props: ReaderProps) {
+  const p = usePalette();
+  const [loaded, error] = useArabicFonts();
+  if (!loaded && !error)
+    return <ActivityIndicator style={{ flex: 1, backgroundColor: p.bg }} />;
+  return <ReaderContent {...props} yawshan arabicFontsLoaded={loaded} />;
+}
+
 function ReaderContent({
   book,
   params,
-}: {
-  book: TextBook;
-  params: { block?: string; page?: string; dev?: string };
-}) {
+  yawshan,
+  arabicFontsLoaded,
+}: ReaderProps & { yawshan?: boolean; arabicFontsLoaded?: boolean }) {
   const { settings, update, marks, putMark, deleteMark, readProgress, saveProgress } =
       useStore(),
     p = usePalette(),
@@ -346,12 +389,15 @@ function ReaderContent({
     );
   // Resolve before the first FlatList mounts: no measurement or startup timer.
   const [window, setWindow] = useState(() => {
-    const index = params.block
-      ? rows.findIndex((r) => r.block.id === params.block)
-      : params.page
-        ? rows.findIndex((r) => r.block.page >= Number(params.page))
-        : rows.findIndex((r) => r.block.id === readProgress(book.id)?.blockId);
-    return { start: Math.max(0, index), generation: 0 };
+    const saved = readProgress(book.id);
+    const id = params.block ?? (params.page ? undefined : saved?.blockId);
+    const index = id ? rows.findIndex((r) => r.block.id === id) : -1;
+    const legacyPage = book.id === "yasin-yawshan-caligrafia"
+      ? /^page-(\d+)$/.exec(id ?? "")?.[1]
+      : undefined;
+    const page = params.page ?? legacyPage;
+    const pageIndex = page ? rows.findIndex((r) => r.block.page >= Number(page)) : -1;
+    return { start: Math.max(0, index >= 0 ? index : pageIndex), generation: 0 };
   });
   const windowRows = useMemo(
     () => rows.slice(window.start),
@@ -529,14 +575,14 @@ function ReaderContent({
     setPinchReport(rows[anchor.current]?.block.id ?? "");
   }, [rows]);
   const reflowAt = useCallback(
-    (index: number, fontSize: number) => {
+    (index: number, typography: { fontSize?: number; quranSize?: number; quranFont?: number }) => {
       pendingAnchor.current = index;
       anchor.current = index;
       prependArmed.current = false;
       lastScroll.current = 0;
       setVisible(index);
       setWindow((w) => ({ start: index, generation: w.generation + 1 }));
-      update({ fontSize });
+      update(typography);
     },
     [update],
   );
@@ -544,7 +590,7 @@ function ReaderContent({
     (value: number) => {
       const next = Math.round(Math.max(14, Math.min(34, value)));
       if (next === currentSize.current) return;
-      reflowAt(anchor.current, next);
+      reflowAt(anchor.current, { fontSize: next });
     },
     [reflowAt],
   );
@@ -567,7 +613,7 @@ function ReaderContent({
     setPinching(false);
     setPreviewScale(1);
     if (finalSize.current !== currentSize.current) {
-      reflowAt(pinchAnchor.current, finalSize.current);
+      reflowAt(pinchAnchor.current, { fontSize: finalSize.current });
     }
   }, [reflowAt]);
   useEffect(() => {
@@ -695,6 +741,9 @@ function ReaderContent({
   const font = settings.font
     ? "LibreBaskerville_400Regular"
     : "EBGaramond_400Regular";
+  const typography = arabicTypography(settings);
+  const arabicFont = arabicFontsLoaded ? typography.font : undefined;
+  const arabicSize = yawshan ? typography.size : undefined;
   const current = rows[visible] ?? rows[0];
   // Stable list props: scrolling (footer page), pinch previews and the panels
   // re-render this screen, but visible blocks only re-render when their own
@@ -719,6 +768,8 @@ function ReaderContent({
         bookId={book.id}
         fontSize={settings.fontSize}
         font={font}
+        arabicFont={arabicFont}
+        arabicSize={arabicSize}
         color={p.text}
         muted={p.muted}
         selection={selection?.blockId === item.block.id ? selection : undefined}
@@ -734,6 +785,8 @@ function ReaderContent({
       book.id,
       settings.fontSize,
       font,
+      arabicFont,
+      arabicSize,
       p.text,
       p.muted,
       selection,
@@ -874,7 +927,7 @@ function ReaderContent({
             setSelection(undefined);
             setThemes(true);
           }}
-          accessibilityLabel={es.theme}
+          accessibilityLabel={yawshan ? es.quran.font : es.theme}
           accessibilityRole="button"
           style={{
             minWidth: 44,
@@ -1103,7 +1156,18 @@ function ReaderContent({
           <Label style={{ color: p.accentText, fontSize: 13 }}>{notice}</Label>
         </View>
       )}
-      <ThemePicker visible={themes} onClose={() => setThemes(false)} />
+      <ThemePicker
+        visible={themes}
+        onClose={() => setThemes(false)}
+        typography={yawshan ? (
+          <ArabicFontControls
+            fontIndex={typography.fontIndex}
+            size={typography.size}
+            onFont={(quranFont) => reflowAt(anchor.current, { quranFont })}
+            onSize={(quranSize) => reflowAt(anchor.current, { quranSize })}
+          />
+        ) : undefined}
+      />
       <ContentsPanel
         visible={toc}
         onClose={closeToc}

@@ -13,6 +13,7 @@ import unicodedata as ud
 import pymupdf
 
 from convert_meal import ROOT, NUMBER, add_block, json_bytes, page_lines, pinned_pdf, text_spans
+from yawshan_glyphs import DEFAULT_ARIAL, EditionGlyphs, MIN_INK_COVERAGE, MIN_IOU, verify_raster
 
 PDF = Path.home() / "Desktop/kitaplar/DOC-20260720-WA0023_260720_140751.pdf"
 SHA256 = "fd2cfcd00db17bb0d20540676eba24edfcd404a4cefd9db9de27fd3bd77b09ca"
@@ -164,7 +165,7 @@ def line_boundaries(page, rows):
     return boundaries
 
 
-def arabic_parts(page, first, section_pair, target, corpus, online, provenance):
+def arabic_parts(page, first, section_pair, target, corpus, online, provenance, upgrades):
     folio = page.number
     if first >= 91:
         for section, rect in zip(section_pair, scanned_boxes(page), strict=True):
@@ -172,7 +173,7 @@ def arabic_parts(page, first, section_pair, target, corpus, online, provenance):
             block = add_block(section, folio, "arabic", text="", unresolved=True, **fields)
             provenance.append({"kind": "image", "block": block["id"], "page": folio,
                                "pdfPage": folio + 1, "bbox": list(rect), "units": 1,
-                               "scope": "scanned part"})
+                               "scope": "scanned part", "reason": "source is a raster scan"})
         return
     rows = list(glyph_rows(page))
     ends = [i + 1 for i, line in enumerate(rows)
@@ -195,6 +196,7 @@ def arabic_parts(page, first, section_pair, target, corpus, online, provenance):
             block = add_block(section, folio, "arabic", text="", unresolved=True, **fields)
             provenance.append({"kind": "image", "block": block["id"], "page": folio,
                                "pdfPage": folio + 1, "bbox": list(rect), "units": len(pending)})
+            upgrades[block["id"]] = (rows, boundaries, tuple(pending))
             pending.clear()
 
         for j in range(start, end):
@@ -209,9 +211,97 @@ def arabic_parts(page, first, section_pair, target, corpus, online, provenance):
                 provenance.append({**match, "block": block["id"], "page": folio,
                                    "pdfPage": folio + 1, "skeleton": key,
                                    "bbox": list(rows[j].bbox), "units": 1})
+                upgrades[block["id"]] = (rows, boundaries, (j,))
             else:
                 pending.append(j)
         flush()
+
+
+
+def upgrade_arabic(sections, provenance, upgrades, doc, target, arial):
+    """Replace old Arabic slots in place. Split mixed slots with child IDs."""
+    decoder = EditionGlyphs(doc, arial)
+    by_block = {entry["block"]: entry for entry in provenance}
+    attempts = []
+    last_page = None
+    for section in sections:
+        replacement = []
+        for block in section["blocks"]:
+            entry = by_block.get(block["id"])
+            if block["id"] not in upgrades:
+                replacement.append(block)
+                continue
+            page = doc[entry["pdfPage"] - 1]
+            rows, bounds, indices = upgrades[block["id"]]
+            if last_page != page.number:
+                candidates = decoder.candidates(page, rows)
+                last_page = page.number
+            recognized = []
+            for index in indices:
+                result, reason = candidates[index] or (None, "unsupported font")
+                clip = pymupdf.Rect(47, bounds[index], 306, bounds[index + 1])
+                record = {"pdfPage": entry["pdfPage"], "bbox": list(clip), "anchor": block["id"],
+                          "row": index + 1}
+                if result:
+                    text, size, rect = result
+                    clip = pymupdf.Rect(rect.x0 - 2, bounds[index], rect.x1 + 2, bounds[index + 1])
+                    record["bbox"] = list(clip)
+                    expected = entry.get("skeleton")
+                    if expected and skeleton(text) != expected:
+                        reason = "existing corpus or Wikisource skeleton disagrees"
+                    else:
+                        iou, coverage, components = verify_raster(page, clip, text, size, arial)
+                        record.update(iou=iou, inkCoverage=coverage, componentsMatch=components)
+                        if iou < MIN_IOU or coverage < MIN_INK_COVERAGE or not components:
+                            reason = "independent raster comparison below threshold"
+                if reason:
+                    record["reason"] = reason
+                recognized.append((index, record, text if not reason else None))
+                attempts.append(record)
+
+            if entry.get("scope") == "supplication" and any(
+                    text is None for _, _, text in recognized):
+                for _, record, _ in recognized:
+                    record.setdefault("reason", "supplication retained intact after a line failed")
+                replacement.append(block)
+                continue
+            if all(text is None for _, _, text in recognized):
+                replacement.append(block)
+                continue
+            del by_block[block["id"]]
+            groups = []
+            for index, record, text in recognized:
+                if groups and text is None and groups[-1][0][2] is None:
+                    groups[-1].append((index, record, text))
+                else:
+                    groups.append([(index, record, text)])
+            for group_index, group in enumerate(groups):
+                block_id = block["id"] if not group_index else f"{block['id']}-r{group[0][0] + 1}"
+                index, record, text = group[0]
+                new_block = {"id": block_id, "type": "arabic", "page": block["page"]}
+                new_entry = {"block": block_id, "page": block["page"], "pdfPage": entry["pdfPage"],
+                             "units": len(group)}
+                if text is None:
+                    last = group[-1][0]
+                    clip = pymupdf.Rect(entry["bbox"][0], bounds[index], entry["bbox"][2], bounds[last + 1])
+                    name = f"{block_id}.jpg"
+                    new_block.update(text="", unresolved=True, **crop(page, clip, target, name))
+                    new_entry.update(kind="image", bbox=list(clip))
+                else:
+                    new_block["text"] = text
+                    new_entry.update(kind="pdf-glyphs", bbox=record["bbox"], text=text,
+                                     skeleton=skeleton(text), iou=record["iou"],
+                                     inkCoverage=record["inkCoverage"], componentsMatch=True)
+                    if entry["kind"] in {"corpus", "online"}:
+                        new_entry["crossCheck"] = {key: entry[key] for key in
+                                                   ("kind", "source", "line", "part", "license") if key in entry}
+                    record["block"] = block_id
+                replacement.append(new_block)
+                by_block[block_id] = new_entry
+        section["blocks"] = replacement
+    provenance[:] = [by_block[block["id"]] for section in sections
+                     for block in section["blocks"] if block["id"] in by_block]
+    return attempts
 
 
 def spanish(text):
@@ -258,7 +348,7 @@ def spanish_parts(lines, first, section_pair, folio):
             add_block(section, folio, "paragraph", spans=text_spans(text))
 
 
-def build(pdf, output_dir, corpus_root=CORPUS, online_path=ONLINE, scan_path=SCAN):
+def build(pdf, output_dir, corpus_root=CORPUS, online_path=ONLINE, scan_path=SCAN, arial=DEFAULT_ARIAL):
     corpus, online = sources(corpus_root, online_path)
     scan_bytes = scan_path.read_bytes()
     if hashlib.sha256(scan_bytes).hexdigest() != SCAN_HASH:
@@ -269,7 +359,7 @@ def build(pdf, output_dir, corpus_root=CORPUS, online_path=ONLINE, scan_path=SCA
     output_dir.mkdir(parents=True, exist_ok=True)
     target = output_dir / BOOK_ID
     target.mkdir(exist_ok=True)
-    sections, provenance = [], []
+    sections, provenance, upgrades = [], [], {}
     with pinned_pdf(pdf, SHA256) as doc:
         if len(doc) != 106:
             raise ValueError("Expected 106 source pages")
@@ -284,7 +374,7 @@ def build(pdf, output_dir, corpus_root=CORPUS, online_path=ONLINE, scan_path=SCA
                 section = {"id": f"s{part}", "title": f"Parte {part}", "blocks": []}
                 add_block(section, number, "heading", level=1, text=section["title"])
                 pair.append(section)
-            arabic_parts(doc[number], number, pair, target, corpus, online, provenance)
+            arabic_parts(doc[number], number, pair, target, corpus, online, provenance, upgrades)
             translation = doc[number + 1]
             lines = scan.get(str(translation.number + 1)) or spanish_lines(translation)
             spanish_parts(lines, number, pair, translation.number)
@@ -299,12 +389,21 @@ def build(pdf, output_dir, corpus_root=CORPUS, online_path=ONLINE, scan_path=SCA
             provenance.append({"kind": "image", "block": block["id"], "page": folio,
                                "pdfPage": arabic_page, "bbox": list(rect), "units": 1,
                                "scope": "supplication"})
+            rows = [row for row in glyph_rows(doc[folio]) if rect.y0 <= row.y <= rect.y1]
+            boundaries = line_boundaries(doc[folio], rows)
+            upgrades[block["id"]] = (rows, boundaries, tuple(range(len(rows))))
             for line in spanish_lines(doc[arabic_page]):
                 add_block(section, arabic_page, "paragraph", spans=text_spans(line))
             sections.append(section)
+        attempts = upgrade_arabic(sections, provenance, upgrades, doc, target, arial)
     book = {"id": BOOK_ID, "title": TITLE, "author": "", "credits": [], "sections": sections}
     (output_dir / f"{BOOK_ID}.json").write_bytes(json_bytes(book))
     (target / "provenance.json").write_bytes(json_bytes(provenance))
+    (target / "glyph-verification.json").write_bytes(json_bytes(attempts))
+    referenced = {block["image"] for section in sections for block in section["blocks"] if "image" in block}
+    for file in target.glob("*.jpg"):
+        if file.name not in referenced and re.fullmatch(r"s\d+(?:-ar\d+|-scan|-b\d+(?:-r\d+)?)?\.jpg", file.name):
+            file.unlink()
     return book, provenance
 
 
@@ -322,8 +421,9 @@ def main():
     parser.add_argument("--corpus", type=Path, default=CORPUS)
     parser.add_argument("--online-source", type=Path, default=ONLINE)
     parser.add_argument("--scan", type=Path, default=SCAN)
+    parser.add_argument("--arial", type=Path, default=DEFAULT_ARIAL)
     args = parser.parse_args()
-    _, provenance = build(args.pdf, args.output_dir, args.corpus, args.online_source, args.scan)
+    _, provenance = build(args.pdf, args.output_dir, args.corpus, args.online_source, args.scan, args.arial)
     print(f"100 numbered parts; {dict(counts(provenance))}")
 
 

@@ -50,8 +50,19 @@ def validate_other_book(book):
         string(section['title'])
         check(section['id'] not in ids, 'Duplicate section id')
         ids.add(section['id'])
-        for number, block in enumerate(section['blocks'], 1):
-            check(block['id'] == f"{section['id']}-b{number}", 'Unstable block id')
+        number = 0
+        last_row = 0
+        for block in section['blocks']:
+            expected = f"{section['id']}-b{number + 1}"
+            if block["id"] == expected:
+                number += 1
+                last_row = 0
+            else:
+                child = re.fullmatch(re.escape(f"{section['id']}-b{number}") + r"-r([1-9][0-9]*)",
+                                     block["id"])
+                check(book_id == 'yawshan-al-kabir' and number > 1 and child
+                      and int(child[1]) > last_row and block['type'] == 'arabic', 'Unstable block id')
+                last_row = int(child[1])
             integer(block['page'])
             base = ['id', 'type', 'page']
             kind = block['type']
@@ -60,8 +71,15 @@ def validate_other_book(book):
                 check(block['level'] in [1, 2, 3], 'Invalid heading level')
                 string(block['text'])
             elif kind == 'arabic':
-                keys(block, base + ['text'], ['unresolved', 'image', 'imageSize'])
+                keys(block, base + ['text'], ['unresolved', 'image', 'imageSize', 'verse'])
                 arabic(block, book_id)
+                if 'verse' in block:
+                    integer(block['verse'])
+                    check(book_id == 'yasin-yawshan-caligrafia' and section['id'] == 'yasin'
+                          and not block.get('unresolved'), 'Invalid Quran verse')
+            elif kind == 'pageImage':
+                keys(block, base + ['image', 'imageSize'])
+                validate_image(block, book_id)
             elif kind in ['paragraph', 'note']:
                 keys(block, base + ['spans'])
                 check(bool(block['spans']), 'Empty spans')
