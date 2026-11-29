@@ -8,7 +8,7 @@ import json
 
 from convert_yawshan import (
     BOOK_ID, CORPUS, DEFAULT_ARIAL, DISPLAY_ARABIC, LEGACY_CHILD_BLOCKS, NUMBER,
-    ONLINE, PDF, REFRAIN, ROOT, SCAN, build, counts, skeleton, vowel_conflict,
+    ONLINE, PDF, REFRAIN, ROOT, SCAN, build, counts, is_reviewed_pdf_row, skeleton, vowel_conflict,
 )
 from yawshan_glyphs import plain_lam_alef_owner
 
@@ -62,12 +62,14 @@ def validate(pdf, books, corpus, online, scan, arial):
             raise ValueError(f"Unverified Arabic at {block['id']}")
         if entry["kind"] == "pdf-glyphs":
             proof = accepted.pop(block["id"])
+            conflict = any(check.get("vowelConflict") for check in proof.get("crossChecks", []))
             if (proof["pdfPage"] != entry["pdfPage"] or proof["bbox"] != entry["bbox"]
                     or proof["row"] != entry["row"]
                     or not proof["observedGlyphs"]
                     or proof["observedGlyphs"] != proof["expectedGlyphs"]
                     or block["text"] != proof["editionText"].translate(DISPLAY_ARABIC)
-                    or any(check.get("vowelConflict") for check in proof.get("crossChecks", []))):
+                    or conflict != (proof.get("pdfVisualReview") == "matched")
+                    or conflict and not is_reviewed_pdf_row(proof)):
                 raise ValueError(f"Invalid glyph proof at {block['id']}")
     for row in attempts:
         for mark in row.get("plainLamAlefMarks", []):

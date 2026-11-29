@@ -54,7 +54,8 @@ type Span =
 
 Rules
 - Block ids are stable across reruns of the converter (`<sectionId>-b<index>`), because highlights/notes are anchored to `blockId + start/end character offset` over the concatenated span text of that block.
-- A split Yawshan crop keeps its original block ID on the first resulting block. Subsequent rows append `-r<PDF row>` to that ID.
+- A split Spanish-edition Yawshan crop keeps its original block ID on the first resulting block. Subsequent rows append `-r<PDF row>` to that ID.
+- An expanded calligraphy crop keeps its original page-local block ID on the first text row. The following rows append `-t2`, `-t3`, and so on to that ID.
 - A sectioned book can include `pageImage` blocks for full original pages. An Arabic block from the app's Tanzil data can carry a separate `verse` number for display.
 - `page` is the source page where the block starts. The first book uses printed folios. A Word manuscript uses the one-based page position in its Microsoft Word PDF export.
 - `unresolved: true` arabic has `text: ""` and the app shows a small grey "[árabe]" marker.

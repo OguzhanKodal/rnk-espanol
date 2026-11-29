@@ -52,21 +52,30 @@ def validate_other_book(book):
         ids.add(section['id'])
         number = 0
         last_row = 0
+        row_anchor = None
+        next_text_row = 2
         for block in section['blocks']:
+            block_id = block['id']
             expected = f"{section['id']}-b{number + 1}"
-            if block["id"] == expected:
-                number += 1
-                last_row = 0
+            calligraphy_row = (book_id == 'yasin-yawshan-caligrafia'
+                               and section['id'] == 'yawshan' and number > 2
+                               and block['page'] == number + 8)
+            if calligraphy_row and block_id == f"{row_anchor}-t{next_text_row}":
+                check(block['type'] == 'arabic' and bool(block.get('text')), 'Invalid expanded calligraphy row')
+                next_text_row += 1
             else:
-                child = re.fullmatch(re.escape(f"{section['id']}-b{number}") + r"-r([1-9][0-9]*)",
-                                     block["id"])
-                edition_row = book_id == 'yawshan-al-kabir' and number > 1
-                calligraphy_row = (book_id == 'yasin-yawshan-caligrafia'
-                                   and section['id'] == 'yawshan' and number > 2
-                                   and block['page'] == number + 8)
-                check((edition_row or calligraphy_row) and child
-                      and int(child[1]) > last_row and block['type'] == 'arabic', 'Unstable block id')
-                last_row = int(child[1])
+                if block_id == expected:
+                    number += 1
+                    last_row = 0
+                else:
+                    child = re.fullmatch(re.escape(f"{section['id']}-b{number}") + r"-r([1-9][0-9]*)",
+                                         block_id)
+                    edition_row = book_id == 'yawshan-al-kabir' and number > 1
+                    check((edition_row or calligraphy_row) and child
+                          and int(child[1]) > last_row and block['type'] == 'arabic', 'Unstable block id')
+                    last_row = int(child[1])
+                row_anchor = block_id
+                next_text_row = 2
             integer(block['page'])
             base = ['id', 'type', 'page']
             kind = block['type']

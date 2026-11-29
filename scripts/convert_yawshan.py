@@ -46,6 +46,38 @@ LEGACY_CHILD_BLOCKS = {
 }
 
 
+# These reconstructions passed glyph verification and visual comparison with
+# their original PDF crops. Pin the exact logical Unicode reviewed for each.
+PDF_VISUAL_MATCHES = {
+    (2, 21): "4cee38247eb8c553cfef77886749c79bdde7ddb04e3bc1e6fa8ddae74b3355ec",
+    (4, 15): "907678f93ba069ccb520f51c75fce9b90aa828a5ead98342723837493829093f",
+    (8, 7): "5fd4854db3bd0937f4fd726984f179dbef173d86e77d91300fd75eeee66f6e3c",
+    (8, 10): "0573fca6f017d3bf80b9d7aad71beb6177be614ed8afc311751314062ffd8ee4",
+    (12, 1): "2c71f8835a510e6fa7bd2143ee59c040220ff567cde46b6207c3b7a0e88e8636",
+    (16, 1): "329164d34cc8e2112c85f114933bf2daf5b34753085749c1cdf7a590de7a7279",
+    (16, 2): "6b70ca268c7c47df42d92f51a203ff4055d2708f95e9be53f3664e6aeb1559a9",
+    (16, 3): "8e739dbc3c666b75abb6a9ec8d98505876b94d0bbf71cd5b221f595f0edaa395",
+    (24, 20): "c10452ac317515713b206439b19672e1b09c6c82aeff4a14caaaff853d2a2853",
+    (50, 9): "f9f0448862dc7effcde582e09b9bbd7744dfb3ce8945aba7208e1e2d213c0bb4",
+    (50, 11): "d42e34d3eb9d14901d50dac7b8201c1ae81f2f0a86ef3ec38d24b909b6bd2ab8",
+    (52, 6): "4834452f568e88afdb6601682a1929c7eec2523104af7aa22450095b104719c6",
+    (52, 8): "119aa9a524321e4d57788f2f4a46cd28477e28e9f81c74a602c7f0eb2898d4c3",
+    (52, 21): "25d651246696726e933881a13077511980ece084c13a7f6a33284c733488515d",
+    (54, 18): "fc3430467e4760cea65e7a25d4295fd3c8d577276c9485ba509f6bf6180c9bad",
+    (78, 1): "4abccfd484cbe5d03a391e36be12900ff34640a5230eb71996d543801a273a18",
+    (86, 15): "4d14b4c2c5450394cecb1d1be8f93d7a02ba1771f5638323fea1a8e23a12921a",
+    (86, 16): "9f5d390f79cc458582a9394b3295047c8c98e9eba2135873c83da2d672d5b94e",
+    (86, 17): "8028aee4f690efe035ba38f377fbf1be28751a1d14946422cd8bc540d624afcb",
+    (86, 18): "441dfae3c692512adcf34ccfd072f1d0ff912875cb7f7cda2413073e35082cc3",
+    (90, 14): "875abda54ea1abe085f7248cdc0a98a2ea82b242dd0cb8dbb58649af730811c8",
+}
+
+
+def is_reviewed_pdf_row(record):
+    expected = PDF_VISUAL_MATCHES.get((record["pdfPage"], record["row"]))
+    return expected is not None and hashlib.sha256(record["editionText"].encode()).hexdigest() == expected
+
+
 def skeleton(text):
     text = ud.normalize("NFKC", text).translate(ORTHOGRAPHY)
     return "".join(c for c in text if c != "ـ" and ud.category(c).startswith("L"))
@@ -317,7 +349,10 @@ def upgrade_arabic(sections, provenance, upgrades, doc, target, arial, corpus, o
                 if checks:
                     record["crossChecks"] = checks
                 if not reason and any(check.get("vowelConflict") for check in checks):
-                    reason = "cross-source letter or explicit vowel conflict"
+                    if is_reviewed_pdf_row(record):
+                        record["pdfVisualReview"] = "matched"
+                    else:
+                        reason = "cross-source letter or explicit vowel conflict"
                 if reason:
                     record["reason"] = reason
                 recognized.append((index, record, line.text.translate(DISPLAY_ARABIC) if not reason else None))
@@ -366,6 +401,9 @@ def upgrade_arabic(sections, provenance, upgrades, doc, target, arial, corpus, o
         section["blocks"] = replacement
     provenance[:] = [by_block[block["id"]] for section in sections
                      for block in section["blocks"] if block["id"] in by_block]
+    reviewed = {(row["pdfPage"], row["row"]) for row in attempts if row.get("pdfVisualReview")}
+    if reviewed != PDF_VISUAL_MATCHES.keys():
+        raise ValueError("The PDF glyph rows differ from the pinned visual review")
     return attempts
 
 

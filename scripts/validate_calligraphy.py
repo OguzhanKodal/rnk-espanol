@@ -2,22 +2,88 @@
 """Recheck the calligraphy collation and reproduce the text and image assets."""
 import argparse
 from collections import Counter
+import hashlib
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from convert_calligraphy import BOOK_ID, BOOKS, PDF, QURAN, REVIEW, TANZIL, build, load_edition, load_review, yasin
+from convert_calligraphy import (
+    BOOK_ID, BOOKS, CORPUS, PDF, QURAN, REVIEW, TANZIL, build, load_edition,
+    load_review, skeleton, yasin,
+)
 
 
-def validate(pdf, books, edition_books=BOOKS, review=REVIEW):
+def exact_excerpt(corpus, reference):
+    # Index the source line directly. Any normalization would hide changes in
+    # combining-mark order, especially when two marks are canonically equivalent.
+    path = corpus / reference["source"]
+    lines = path.read_text(encoding="utf-8").splitlines()
+    line = reference["line"]
+    start, end = reference["columns"]
+    if not 1 <= line <= len(lines) or not 0 <= start < end <= len(lines[line - 1]):
+        raise ValueError(f"Invalid corpus span: {path}:{line}")
+    text = lines[line - 1][start:end]
+    if hashlib.sha256(text.encode()).hexdigest() != reference["sha256"]:
+        raise ValueError(f"Invalid corpus code points: {path}:{line}")
+    return text
+
+
+def validate_refrains(audit, provenance, corpus):
+    if provenance.keys() != audit["parts"].keys():
+        raise ValueError("Missing a calligraphy refrain audit entry")
+    sources = audit["refrainSources"]
+    prefix = exact_excerpt(corpus, sources["prefix"])
+    endings = {appeal: exact_excerpt(corpus, ref) for appeal, ref in sources["endings"].items()}
+    for part, reviewed in audit["parts"].items():
+        entry = provenance[part]
+        appeal = reviewed["refrainAppeal"]
+        reference = {"prefix": sources["prefix"], "ending": sources["endings"][appeal]} if appeal else None
+        text = f"{prefix} {endings[appeal]}" if appeal else None
+        expected = {"pdfPage": reviewed["fragments"][-1]["page"], "appeal": appeal,
+                    "corpus": reference, "text": text}
+        if entry != expected:
+            raise ValueError(f"Invalid corpus refrain provenance for part {part}")
+
+
+def validate_invocation(block, entry, selection, corpus, sources, proofs):
+    quote = exact_excerpt(corpus, selection["corpus"])
+    text = block["text"]
+    if (entry["corpus"] != selection["corpus"]
+            or list(map(skeleton, text.split())) != selection["scanWordSkeleton"]):
+        raise ValueError(f"Invocation differs from the scan review at {block['id']}")
+    splice = "insertAtToken" in selection
+    kind = "verified-token-splice" if splice else "corpus-invocation"
+    if entry["kind"] != kind:
+        raise ValueError(f"Unexpected invocation provenance kind at {block['id']}")
+    if not splice:
+        if text != quote:
+            raise ValueError(f"Invocation differs from the exact corpus quote at {block['id']}")
+        return
+    edition_id = selection["editionBlock"]
+    proof = proofs[edition_id]
+    edition_words = sources[edition_id]["text"].split(" ")
+    index = selection["insertAtToken"]
+    expected_refs = [{"editionBlock": edition_id, "editionPdfPage": proof["pdfPage"],
+                      "editionRow": proof["row"], "tokenIndex": i}
+                     for i in range(len(edition_words))]
+    expected_refs.insert(index, {"corpus": selection["corpus"]})
+    if (entry["tokens"] != expected_refs or len(quote.split()) != 1
+            or text.split(" ") != [*edition_words[:index], quote, *edition_words[index:]]):
+        raise ValueError(f"Verified token splice differs at {block['id']}")
+
+
+def validate(pdf, books, edition_books=BOOKS, review=REVIEW, corpus=CORPUS):
     audit = load_review(review)
     edition, proofs = load_edition(edition_books)
     sources = {block["id"]: block for section in edition for block in section["blocks"]}
     with TemporaryDirectory() as directory:
         rebuilt = Path(directory)
-        book, total = build(pdf, rebuilt, edition_books=edition_books, review=review)
+        _, total = build(pdf, rebuilt, edition_books=edition_books, review=review, corpus=corpus)
         files = [Path(f"{BOOK_ID}.json"), Path(BOOK_ID) / "provenance.json"]
-        inventory = json.loads((rebuilt / files[-1]).read_bytes())["blocks"]
+        provenance = json.loads((books / files[-1]).read_bytes())
+        validate_refrains(audit, provenance["refrains"], corpus)
+        inventory = provenance["blocks"]
+        book = json.loads((books / files[0]).read_bytes())
         sura, prayer = book["sections"]
         bismillah, verses = yasin(QURAN, TANZIL)
         if bismillah != sura["blocks"][0]["text"] or verses != [
@@ -27,11 +93,14 @@ def validate(pdf, books, edition_books=BOOKS, review=REVIEW):
         seen_pages = set()
         kinds = {}
         refrains = Counter()
+        invocations = Counter()
+        ids = set()
         images = set()
         for block, entry in zip(prayer["blocks"], inventory, strict=True):
             page, part = entry["pdfPage"], entry["part"]
-            if block["id"] != entry["block"] or block["page"] != page:
-                raise ValueError("Calligraphy block/provenance order differs")
+            if (block["id"] in ids or block["id"] != entry["block"] or block["page"] != page):
+                raise ValueError("Calligraphy block IDs or provenance order differ")
+            ids.add(block["id"])
             if page not in seen_pages:
                 if block["id"] != f"yawshan-b{page - 8}":
                     raise ValueError(f"Previous page anchor absent on page {page}")
@@ -53,35 +122,41 @@ def validate(pdf, books, edition_books=BOOKS, review=REVIEW):
                     if not any(page == f["page"] and entry["bbox"] == f["bbox"]
                                for f in reviewed["fragments"]):
                         raise ValueError(f"Crop exceeds the reviewed calligraphy region at {block['id']}")
-            else:
+            elif kind == "corpus-refrain":
+                expected = provenance["refrains"][str(part)]
+                if (entry["corpus"] != expected["corpus"] or block["text"] != expected["text"]
+                        or page != expected["pdfPage"]):
+                    raise ValueError(f"Refrain differs from exact corpus code points at {block['id']}")
+                refrains[part] += 1
+            elif kind in {"corpus-invocation", "verified-token-splice"}:
+                number = str(entry["invocation"])
+                selection = audit["parts"][str(part)]["invocationSources"][number]
+                validate_invocation(block, entry, selection, corpus, sources, proofs)
+                invocations[part, number] += 1
+            elif kind == "edition-glyphs":
                 edition_id = entry["editionBlock"]
                 row = proofs[edition_id]
-                if (entry["editionPdfPage"], entry["editionRow"]) != (row["pdfPage"], row["row"]):
-                    raise ValueError(f"Invalid edition row reference at {block['id']}")
-                expected = sources[edition_id]["text"]
-                if kind == "composed-refrain":
-                    if not row["refrain"] or not edition_id.startswith(f"s{part}-"):
-                        raise ValueError("Calligraphy refrain must refer to the same part in the edition")
-                    token_ref = entry["vocativeEditionBlock"]
-                    original_token = sources[token_ref]["text"].split()[0]
-                    rendered = block["text"].split()
-                    if (token_ref != "s1-b3" or list(map(ord, original_token)) != [0x064A, 0x064E, 0x0627]
-                            or rendered[1] != original_token or [rendered[0], *rendered[2:]] != expected.split()
-                            or entry["vocativeTokenIndex"] != 0 or entry["insertAfterTokenIndex"] != 0):
-                        raise ValueError("Calligraphy refrain differs from the exact edition token splice")
-                    refrains[part] += 1
-                elif kind != "edition-glyphs" or block["text"] != expected:
-                    raise ValueError(f"Calligraphy text differs from the verified edition at {block['id']}")
+                if ((entry["editionPdfPage"], entry["editionRow"]) != (row["pdfPage"], row["row"])
+                        or row["refrain"] or block["text"] != sources[edition_id]["text"]):
+                    raise ValueError(f"Invalid verified edition row at {block['id']}")
+            else:
+                raise ValueError(f"Unknown calligraphy provenance kind at {block['id']}")
 
         if seen_pages != set(range(9, 62)) or set(kinds) != {None, *range(1, 101), "closing"}:
             raise ValueError("Missing calligraphy part, closing or legacy page anchor")
+        expected_invocations = Counter()
         for key, part in audit["parts"].items():
-            kinds_used = kinds[int(key)]
-            must_crop = (part["differences"] or part["refrainAppeal"] != "khallisna"
-                         or part["editionSkeletonSha256"] is None)
-            expected = {"image"} if must_crop else {"edition-glyphs", "composed-refrain"}
-            if kinds_used != expected or refrains[int(key)] != int(not must_crop):
+            number = int(key)
+            must_crop = bool(part["fallbackReasons"] or not part["refrainAppeal"])
+            expected = {"image"} if must_crop else {"edition-glyphs", "corpus-refrain"}
+            if not must_crop:
+                for invocation, selection in part["invocationSources"].items():
+                    expected.add("verified-token-splice" if "insertAtToken" in selection else "corpus-invocation")
+                    expected_invocations[number, invocation] += 1
+            if kinds[number] != expected or refrains[number] != int(not must_crop):
                 raise ValueError(f"Unverified or mixed content in calligraphy part {key}")
+        if invocations != expected_invocations:
+            raise ValueError("Rendered corpus invocations differ from the visual review")
         closing = audit["closing"]
         expected = {"image"} if closing["differences"] or closing["editionSkeletonSha256"] is None else {"edition-glyphs"}
         if kinds["closing"] != expected:
@@ -105,5 +180,6 @@ if __name__ == "__main__":
     parser.add_argument("--books", type=Path, default=BOOKS)
     parser.add_argument("--edition-books", type=Path)
     parser.add_argument("--review", type=Path, default=REVIEW)
+    parser.add_argument("--corpus", type=Path, default=CORPUS)
     args = parser.parse_args()
-    validate(args.pdf, args.books, args.edition_books or args.books, args.review)
+    validate(args.pdf, args.books, args.edition_books or args.books, args.review, args.corpus)
